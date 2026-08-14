@@ -314,9 +314,9 @@ func prepareConfig(ctx context.Context, dataSourceName string, tlsInfo tls.Confi
 	}
 	config.DialFunc = dialer.CachingDialer.DialContext
 
-	var connOpts []stdlib.OptionOpenDB
+	connOpts := []stdlib.OptionOpenDB{}
 	if config.Password == "" {
-		// Try AWS IAM authentication
+		// try AWS RDS IAM authentication
 		connOpts, err = awsIAMConnOptions(ctx, config)
 		if err != nil {
 			return nil, nil, err
