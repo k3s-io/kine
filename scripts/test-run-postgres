@@ -16,7 +16,9 @@ start-test() {
           --username=postgres
           --command=\\conninfo" \
     timeout --foreground 1m bash -c "wait-for-db-connection"
-    KINE_IMAGE=$IMAGE KINE_ENDPOINT="postgres://postgres:$pass@$ip:$port/postgres?sslmode=disable" run-apiserver-tests
+    local endpoint="postgres://postgres:$pass@$ip:$port/postgres?sslmode=disable"
+    KINE_IMAGE=$IMAGE KINE_ENDPOINT="$endpoint" run-apiserver-tests
+    KINE_TEST_POSTGRES_DSN="$endpoint" ./bin/postgres-gap-test
     KINE_IMAGE=$IMAGE KINE_ENDPOINT="split://postgres:$pass@$ip:$port/postgres?sslmode=disable&driver=postgres" KINE_DATASTORE_POLL_INTERVAL=50ms run-apiserver-tests
     KINE_IMAGE=$IMAGE KINE_ENDPOINT="postgres://postgres:$pass@$ip:$port/postgres?sslmode=disable" provision-kine
     local kine_url=$(cat $TEST_DIR/kine/*/metadata/url)

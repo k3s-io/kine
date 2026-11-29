@@ -67,7 +67,6 @@ type ErrRetry func(error) bool
 type TranslateErr func(error) error
 type ErrCode func(error) string
 type SubstituteFunc func(string) string
-type queryRowFunc func(context.Context, *query.Named, ...any) (result *sql.Row)
 
 type ConnectionPoolConfig struct {
 	MaxIdle     int           // zero means defaultMaxIdleConns; negative means 0
@@ -192,6 +191,11 @@ func OpenDB(ctx context.Context, wg *sync.WaitGroup, driverName string, connecto
 		metricsRegisterer.MustRegister(collectors.NewDBStatsCollector(db, "kine"))
 	}
 
+	conflict := opts.InsertConflictPost
+	if conflict == "" {
+		conflict = opts.ConflictPost
+	}
+	insert := fmt.Sprintf(insertSQL, opts.ConflictPre, opts.IntegerType, conflict)
 	return &Generic{
 		DB: db,
 
@@ -205,8 +209,8 @@ func OpenDB(ctx context.Context, wg *sync.WaitGroup, driverName string, connecto
 		GetRevisionAfterValSQL:  query.New(fmt.Sprintf(listValSQL, "AND id <= ?"), opts, "GetRevisionAfterVal"),
 		CurrentRevSQL:           query.New(CurrentRevSQL, opts, "CurrentRev"),
 		CompactRevSQL:           query.New(CompactRevSQL, opts, "CompactRev"),
-		InsertSQL:               query.New(fmt.Sprintf(insertSQL, opts.ConflictPre, opts.IntegerType, opts.ConflictPost), opts, "Insert"),
-		InsertReturningSQL:      query.New(fmt.Sprintf(insertSQL, opts.ConflictPre, opts.IntegerType, opts.ConflictPost)+" RETURNING id", opts, "InsertReturning"),
+		InsertSQL:               query.New(insert, opts, "Insert"),
+		InsertReturningSQL:      query.New(insert+" RETURNING id", opts, "InsertReturning"),
 
 		GetSingleSQL: query.New(fmt.Sprintf(`
 			WITH
@@ -545,36 +549,35 @@ func (d *Generic) IsTxRetry(err error) bool {
 	return d.TxRetry != nil && d.TxRetry(err)
 }
 
-func (d *Generic) Insert(ctx context.Context, key string, created, deleted bool, previousRevision, ttl int64, value []byte) (id int64, err error) {
-	if d.TranslateErr != nil {
-		defer func() {
-			if err != nil {
-				err = d.TranslateErr(err)
+func (d *Generic) Insert(ctx context.Context, key string, created, deleted bool, previousRevision, ttl int64, value []byte) (int64, error) {
+	const maxAttempts = 20
+	for attempt := 1; ; attempt++ {
+		tx, err := d.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if err != nil {
+			return 0, err
+		}
+		id, err := tx.Insert(ctx, key, created, deleted, previousRevision, ttl, value)
+		if err == nil {
+			if err := tx.Commit(); err != nil {
+				return 0, err
 			}
-		}()
-	}
-
-	createInt := boolToInt(created)
-	deleteInt := boolToInt(deleted)
-	opBits := createInt<<1 | deleteInt
-	cols := []any{opBits, previousRevision, key, createInt, deleteInt, previousRevision, ttl, value, key, previousRevision}
-
-	if d.LastInsertID {
-		res, err := d.execute(ctx, d.InsertSQL, cols...)
-		if err != nil {
+			return id, nil
+		}
+		// A gap fill can claim the reserved id. PostgreSQL aborts the losing
+		// transaction, so retry only after a successful rollback.
+		if rollbackErr := tx.Rollback(); rollbackErr != nil {
+			return 0, errors.Join(err, rollbackErr)
+		}
+		if !d.isInsertRetry(err) || attempt == maxAttempts {
 			return 0, err
 		}
-		rows, err := res.RowsAffected()
-		if err != nil {
-			return 0, err
+		logrus.Debugf("Retrying insert for key %s: %v", key, err)
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(time.Duration(attempt-1) * 100 * time.Millisecond):
 		}
-		if rows == 0 {
-			return 0, nil
-		}
-		return res.LastInsertId()
 	}
-
-	return retryInsert(ctx, d.queryRow, d.InsertRetry, d.InsertReturningSQL, cols...)
 }
 
 func (d *Generic) GetSize(ctx context.Context) (int64, error) {
@@ -609,35 +612,8 @@ func Nulls(cols string) string {
 	return strings.Join(c, ", ")
 }
 
-// retryInsert handles retrying inserts if the driver indicates a retriable insert error, to
-// avoid presenting a spurious duplicate key error to the client. Drivers without LastInsertID
-// support may conflict on the serial id key when inserting rows, as the ID is reserved at the
-// beginning of the implicit transaction, but does not become visible until the transaction
-// completes, at which point we may have already created a gap fill record.
-func retryInsert(ctx context.Context, queryRow queryRowFunc, insertRetry ErrRetry, insertSQL *query.Named, args ...any) (int64, error) {
-	wait := strategy.Backoff(backoff.Linear(100 * time.Millisecond))
-	var id int64
-	var err error
-	for i := range uint(20) {
-		row := queryRow(ctx, insertSQL, args...)
-		err = row.Scan(&id)
-
-		if err == nil {
-			break
-		}
-
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, nil
-		} else if insertRetry == nil || !insertRetry(err) {
-			metrics.InsertErrorsTotal.WithLabelValues("false").Inc()
-			return 0, err
-		}
-		logrus.Debugf("Retriable insert error for key %v: %v", args[1], err)
-		metrics.InsertErrorsTotal.WithLabelValues("true").Inc()
-		wait(i)
-	}
-
-	return id, err
+func (d *Generic) isInsertRetry(err error) bool {
+	return d.InsertRetry != nil && d.InsertRetry(err)
 }
 
 func boolToInt(b bool) int {

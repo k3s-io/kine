@@ -96,10 +96,11 @@ func New(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (bool, se
 	}
 
 	opts := query.Options{
-		ParamCharacter: "$",
-		Numbered:       true,
-		IntegerType:    "INTEGER",
-		ConflictPost:   "ON CONFLICT DO NOTHING",
+		ParamCharacter:     "$",
+		Numbered:           true,
+		IntegerType:        "INTEGER",
+		ConflictPost:       "ON CONFLICT DO NOTHING",
+		InsertConflictPost: "ON CONFLICT (name, prev_revision) DO NOTHING",
 	}
 	dialect, err := generic.OpenDB(ctx, wg, "pgx", connector, cfg.ConnectionPoolConfig, opts, cfg.MetricsRegisterer)
 	if err != nil {

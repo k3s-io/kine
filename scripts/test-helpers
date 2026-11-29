@@ -243,6 +243,7 @@ build-apiserver-tests() {
   go mod tidy
   go test -c -o $KINEPATH/bin/ -tags nats,kine_split_driver ./pkg/storage/etcd3/...
   cd $KINEPATH
+  go test -c -o bin/postgres-gap-test ./pkg/testserver
 }
 export -f build-apiserver-tests
 
