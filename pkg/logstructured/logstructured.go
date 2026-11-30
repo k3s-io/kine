@@ -101,9 +101,12 @@ func (l *LogStructured) Create(ctx context.Context, key string, value []byte, le
 		return 0, server.NewErrSQLInsertFailed(err)
 	}
 	if rev == 0 {
-		rev, event, err := l.get(ctx, key, 0, true, true)
-		if event == nil || err != nil {
+		_, event, err := l.get(ctx, key, 0, true, true)
+		if err != nil {
 			return 0, err
+		}
+		if event == nil {
+			return 0, server.NewErrSQLInsertFailed(errors.New("create wrote no row and key is absent"))
 		}
 		if !event.Delete {
 			return 0, server.ErrKeyExists
