@@ -3,6 +3,7 @@ package testserver
 import (
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -10,22 +11,21 @@ import (
 )
 
 func TestPostgresCreateAtFilledRevision(t *testing.T) {
-	dsn := os.Getenv("KINE_TEST_POSTGRES_DSN")
-	if dsn == "" {
-		t.Skip("set KINE_TEST_POSTGRES_DSN to run against PostgreSQL")
+	endpoint := os.Getenv("KINE_ENDPOINT")
+	if !strings.HasPrefix(endpoint, "postgres://") {
+		t.Skip("KINE_ENDPOINT env var is not a postgres DSN")
 	}
-	t.Setenv("KINE_ENDPOINT", dsn)
 	cfg := NewTestConfig(t)
 	cfg.ListenClientUrls[0] = url.URL{Scheme: "http", Host: "127.0.0.1:0"}
 	client := RunEtcd(t, cfg)
 	defer client.Close()
 
-	dsn, err := setDatabasePath(dsn, cfg.Dir)
+	endpoint, err := setDatabasePath(endpoint, cfg.Dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	db, err := pgx.Connect(ctx, dsn)
+	db, err := pgx.Connect(ctx, endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}

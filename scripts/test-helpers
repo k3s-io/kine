@@ -241,22 +241,41 @@ build-apiserver-tests() {
   sed -i 's|waitTimeout = 100 \* waitDelay|waitTimeout = 500 \* waitDelay|' pkg/storage/etcd3/compact_test.go
   go mod edit --replace github.com/k3s-io/kine=$KINEPATH
   go mod tidy
-  go test -c -o $KINEPATH/bin/ -tags nats,kine_split_driver ./pkg/storage/etcd3/...
+  go test -c -o $KINEPATH/bin/apiserver/ -tags nats,kine_split_driver ./pkg/storage/etcd3/...
   cd $KINEPATH
-  go test -c -o bin/postgres-gap-test ./pkg/testserver
 }
 export -f build-apiserver-tests
 
 # ---
 
 run-apiserver-tests() {
-  test -e ./bin/etcd3.test || build-apiserver-tests
-  for TEST in ./bin/*.test; do
-    # TODO: add RangeStream support - ref https://github.com/k3s-io/kine/issues/740
+  test -e ./bin/apiserver/etcd3.test || build-apiserver-tests
+  for TEST in ./bin/apiserver/*.test; do
     (set -x; $TEST -test.failfast -test.count 1 -test.parallel 1 -test.timeout 15m)
   done
 }
 export -f run-apiserver-tests
+
+# ---
+
+build-precompiled-tests() {
+for DIR in $(find ./pkg -mindepth 1 -type d); do
+    PKG=${DIR/.\/pkg\/}
+    PKG=${PKG//\//-}
+    go test -c -o bin/$PKG.test $DIR
+  done
+}
+export -f build-precompiled-tests
+
+# ---
+
+run-precompiled-tests() {
+  test -e ./bin/broadcaster.test || build-precompiled-tests
+  for TEST in ./bin/*.test; do
+    (set -x; $TEST -test.failfast -test.count 1 -test.parallel 1 -test.timeout 15m)
+  done
+}
+export -f run-precompiled-tests
 
 # ---
 

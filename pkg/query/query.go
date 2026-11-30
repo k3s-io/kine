@@ -19,12 +19,11 @@ var whitespace = regexp.MustCompile(`[\n\t ]+`)
 var params = regexp.MustCompile(`\?|\$[0-9]+`)
 
 type Options struct {
-	ParamCharacter     string
-	Numbered           bool
-	IntegerType        string
-	ConflictPre        string
-	ConflictPost       string
-	InsertConflictPost string // overrides ConflictPost for appends, leaving gap fills unchanged
+	ParamCharacter string
+	Numbered       bool
+	IntegerType    string
+	ConflictPre    string
+	ConflictPost   string
 }
 
 // Named is a named SQL query string that formats nicely when stringed.

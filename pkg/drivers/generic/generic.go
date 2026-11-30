@@ -191,11 +191,7 @@ func OpenDB(ctx context.Context, wg *sync.WaitGroup, driverName string, connecto
 		metricsRegisterer.MustRegister(collectors.NewDBStatsCollector(db, "kine"))
 	}
 
-	conflict := opts.InsertConflictPost
-	if conflict == "" {
-		conflict = opts.ConflictPost
-	}
-	insert := fmt.Sprintf(insertSQL, opts.ConflictPre, opts.IntegerType, conflict)
+	insertWithOptsSQL := fmt.Sprintf(insertSQL, opts.ConflictPre, opts.IntegerType, opts.ConflictPost)
 	return &Generic{
 		DB: db,
 
@@ -209,8 +205,8 @@ func OpenDB(ctx context.Context, wg *sync.WaitGroup, driverName string, connecto
 		GetRevisionAfterValSQL:  query.New(fmt.Sprintf(listValSQL, "AND id <= ?"), opts, "GetRevisionAfterVal"),
 		CurrentRevSQL:           query.New(CurrentRevSQL, opts, "CurrentRev"),
 		CompactRevSQL:           query.New(CompactRevSQL, opts, "CompactRev"),
-		InsertSQL:               query.New(insert, opts, "Insert"),
-		InsertReturningSQL:      query.New(insert+" RETURNING id", opts, "InsertReturning"),
+		InsertSQL:               query.New(insertWithOptsSQL, opts, "Insert"),
+		InsertReturningSQL:      query.New(insertWithOptsSQL+" RETURNING id", opts, "InsertReturning"),
 
 		GetSingleSQL: query.New(fmt.Sprintf(`
 			WITH
@@ -550,13 +546,15 @@ func (d *Generic) IsTxRetry(err error) bool {
 }
 
 func (d *Generic) Insert(ctx context.Context, key string, created, deleted bool, previousRevision, ttl int64, value []byte) (int64, error) {
-	const maxAttempts = 20
-	for attempt := 1; ; attempt++ {
-		tx, err := d.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-		if err != nil {
-			return 0, err
+	wait := strategy.Backoff(backoff.Linear(100 * time.Millisecond))
+	var id int64
+	var err error
+	for i := range uint(20) {
+		tx, terr := d.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if terr != nil {
+			return 0, terr
 		}
-		id, err := tx.Insert(ctx, key, created, deleted, previousRevision, ttl, value)
+		id, err = tx.Insert(ctx, key, created, deleted, previousRevision, ttl, value)
 		if err == nil {
 			if err := tx.Commit(); err != nil {
 				return 0, err
@@ -565,19 +563,19 @@ func (d *Generic) Insert(ctx context.Context, key string, created, deleted bool,
 		}
 		// A gap fill can claim the reserved id. PostgreSQL aborts the losing
 		// transaction, so retry only after a successful rollback.
-		if rollbackErr := tx.Rollback(); rollbackErr != nil {
-			return 0, errors.Join(err, rollbackErr)
+		if rerr := tx.Rollback(); rerr != nil {
+			return 0, errors.Join(err, rerr)
 		}
-		if !d.isInsertRetry(err) || attempt == maxAttempts {
+		if !d.isInsertRetry(err) {
+			return 0, err
+		}
+		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
 		logrus.Debugf("Retrying insert for key %s: %v", key, err)
-		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		case <-time.After(time.Duration(attempt-1) * 100 * time.Millisecond):
-		}
+		wait(i)
 	}
+	return id, err
 }
 
 func (d *Generic) GetSize(ctx context.Context) (int64, error) {

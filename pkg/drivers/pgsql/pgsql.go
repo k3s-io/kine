@@ -85,26 +85,51 @@ var (
 )
 
 func New(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (bool, server.Backend, error) {
-	config, err := prepareConfig(cfg.DataSourceName, cfg.BackendTLSConfig)
+	dialect, err := openDialect(ctx, wg, cfg)
 	if err != nil {
 		return false, nil, err
+	}
+	return true, logstructured.New(sqllog.New(dialect, wg, cfg)), nil
+}
+
+type postgresDialect struct {
+	*generic.Generic
+}
+
+func isRevisionConflict(err error) bool {
+	pgErr, ok := err.(*pgconn.PgError)
+	return ok && pgErr.Code == pgerrcode.UniqueViolation && pgErr.ConstraintName == "kine_pkey"
+}
+
+func (d *postgresDialect) Fill(ctx context.Context, revision int64) error {
+	err := d.Generic.Fill(ctx, revision)
+	if isRevisionConflict(err) {
+		// A writer already occupied this revision, so there is no gap to fill.
+		return nil
+	}
+	return err
+}
+
+func openDialect(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (*postgresDialect, error) {
+	config, err := prepareConfig(cfg.DataSourceName, cfg.BackendTLSConfig)
+	if err != nil {
+		return nil, err
 	}
 
 	connector := stdlib.GetConnector(*config)
 	if err := createDBIfNotExist(ctx, config, connector); err != nil {
-		return false, nil, err
+		return nil, err
 	}
 
 	opts := query.Options{
-		ParamCharacter:     "$",
-		Numbered:           true,
-		IntegerType:        "INTEGER",
-		ConflictPost:       "ON CONFLICT DO NOTHING",
-		InsertConflictPost: "ON CONFLICT (name, prev_revision) DO NOTHING",
+		ParamCharacter: "$",
+		Numbered:       true,
+		IntegerType:    "INTEGER",
+		ConflictPost:   "ON CONFLICT (name, prev_revision) DO NOTHING",
 	}
 	dialect, err := generic.OpenDB(ctx, wg, "pgx", connector, cfg.ConnectionPoolConfig, opts, cfg.MetricsRegisterer)
 	if err != nil {
-		return false, nil, err
+		return nil, err
 	}
 
 	dialect.GetSizeSQL = query.New(`SELECT pg_total_relation_size('kine')`, opts, "GetSize")
@@ -133,12 +158,7 @@ func New(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (bool, se
 	dialect.GetRevisionAfterSQL = query.New(fmt.Sprintf(listSQL, "AND id <= ?"), opts, "GetRevisionAfter")
 	dialect.GetRevisionAfterValSQL = query.New(fmt.Sprintf(listValSQL, "AND id <= ?"), opts, "GetRevisionAfterVal")
 	dialect.FillRetryDuration = time.Millisecond + 5
-	dialect.InsertRetry = func(err error) bool {
-		if err, ok := err.(*pgconn.PgError); ok && err.Code == pgerrcode.UniqueViolation && err.ConstraintName == "kine_pkey" {
-			return true
-		}
-		return false
-	}
+	dialect.InsertRetry = isRevisionConflict
 	dialect.TranslateErr = func(err error) error {
 		if err, ok := err.(*pgconn.PgError); ok && err.Code == pgerrcode.UniqueViolation {
 			return server.ErrKeyExists
@@ -162,10 +182,10 @@ func New(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (bool, se
 		return startKey
 	}
 	if err := setup(dialect.DB); err != nil {
-		return false, nil, err
+		return nil, err
 	}
 
-	return true, logstructured.New(sqllog.New(dialect, wg, cfg)), nil
+	return &postgresDialect{dialect}, nil
 }
 
 func setup(db *sql.DB) error {
