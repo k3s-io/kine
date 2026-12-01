@@ -3,6 +3,8 @@ package generic
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -106,7 +108,7 @@ func (t *Tx) CurrentRevision(ctx context.Context) (int64, error) {
 func (t *Tx) Insert(ctx context.Context, key string, created, deleted bool, previousRevision, ttl int64, value []byte) (id int64, err error) {
 	if t.d.TranslateErr != nil {
 		defer func() {
-			if err != nil {
+			if err != nil && !t.d.isInsertRetry(err) {
 				err = t.d.TranslateErr(err)
 			}
 		}()
@@ -132,7 +134,14 @@ func (t *Tx) Insert(ctx context.Context, key string, created, deleted bool, prev
 		return res.LastInsertId()
 	}
 
-	return retryInsert(ctx, t.queryRow, t.d.InsertRetry, t.d.InsertReturningSQL, cols...)
+	err = t.queryRow(ctx, t.d.InsertReturningSQL, cols...).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		metrics.InsertErrorsTotal.WithLabelValues(strconv.FormatBool(t.d.isInsertRetry(err))).Inc()
+	}
+	return id, err
 }
 
 func (t *Tx) query(ctx context.Context, sql *query.Named, args ...any) (result *sql.Rows, err error) {
