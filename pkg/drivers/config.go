@@ -1,6 +1,7 @@
 package drivers
 
 import (
+	"database/sql"
 	"time"
 
 	"github.com/k3s-io/kine/pkg/drivers/generic"
@@ -19,6 +20,7 @@ type Config struct {
 	PollInterval          time.Duration
 	CompactIntervalJitter int
 	CompactTimeout        time.Duration
+	CompactIsolation      sql.IsolationLevel // Defaults to sql.LevelSerializable.
 	CompactMinRetain      int64
 	CompactBatchSize      int64
 	PollBatchSize         int64
