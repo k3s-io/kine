@@ -11,6 +11,7 @@ type LimitedServer struct {
 	notifyInterval time.Duration
 	backend        Backend
 	scheme         string
+	pageCounts     pageCounts
 }
 
 func (l *LimitedServer) Range(ctx context.Context, r *etcdserverpb.RangeRequest) (*RangeResponse, error) {
