@@ -110,7 +110,7 @@ func (d *postgresDialect) Fill(ctx context.Context, revision int64) error {
 }
 
 func openDialect(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (*postgresDialect, error) {
-	config, connOpts, err := prepareConfig(ctx, cfg.DataSourceName, cfg.BackendTLSConfig)
+	config, connOpts, err := prepareConfig(cfg.DataSourceName, cfg.BackendTLSConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +264,7 @@ func createDBIfNotExist(ctx context.Context, config *pgx.ConnConfig, connOpts []
 	return nil
 }
 
-func prepareConfig(ctx context.Context, dataSourceName string, tlsInfo tls.Config) (*pgx.ConnConfig, []stdlib.OptionOpenDB, error) {
+func prepareConfig(dataSourceName string, tlsInfo tls.Config) (*pgx.ConnConfig, []stdlib.OptionOpenDB, error) {
 	if len(dataSourceName) == 0 {
 		dataSourceName = defaultDSN
 	} else {
@@ -314,13 +314,10 @@ func prepareConfig(ctx context.Context, dataSourceName string, tlsInfo tls.Confi
 	}
 	config.DialFunc = dialer.CachingDialer.DialContext
 
-	connOpts := []stdlib.OptionOpenDB{}
+	var connOpts []stdlib.OptionOpenDB
 	if config.Password == "" {
 		// try AWS RDS IAM authentication
-		connOpts, err = awsIAMConnOptions(ctx, config)
-		if err != nil {
-			return nil, nil, err
-		}
+		connOpts = awsIAMConnOptions(config)
 	}
 
 	return config, connOpts, nil

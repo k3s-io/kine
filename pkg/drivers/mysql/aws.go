@@ -2,7 +2,9 @@ package mysql
 
 import (
 	"context"
+	cryptotls "crypto/tls"
 	"net"
+	"strings"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/k3s-io/kine/pkg/aws"
@@ -10,14 +12,15 @@ import (
 )
 
 // applyAWSIAMAuth configures config to authenticate to MySQL/MariaDB via RDS
-// IAM when no password is supplied in the datastore DSN.
+// IAM when no password is supplied in the datastore DSN. tlsConfig is the
+// backend TLS config kine registered for the connection, if any.
 //
 // It is a no-op if the connection is not over TCP (RDS is never reached over a
-// unix socket), if the database is local, or if we are not in an AWS
-// environment, i.e. RDS IAM was not intended, so normal passwordless
-// authentication remains in place.
-func applyAWSIAMAuth(config *mysql.Config) error {
-	if config.Net != "tcp" {
+// unix socket), if the database is local, if we are not in an AWS environment,
+// or if RDS IAM cannot be used safely, so normal passwordless authentication
+// remains in place.
+func applyAWSIAMAuth(config *mysql.Config, tlsConfig *cryptotls.Config) error {
+	if !strings.HasPrefix(config.Net, "tcp") {
 		logrus.Debugf("No password supplied in datastore DSN and the connection uses %q rather than tcp; assuming non-AWS passwordless authentication", config.Net)
 		return nil
 	}
@@ -28,21 +31,30 @@ func applyAWSIAMAuth(config *mysql.Config) error {
 		host = config.Addr
 	}
 
-	token, err := aws.RDSIAMTokenGenerator(host)
-	if err != nil || token == nil {
-		return err
+	token := aws.RDSIAMTokenGenerator(host)
+	if token == nil {
+		return nil
+	}
+
+	// RDS answers an IAM login with the mysql_clear_password client plugin, as
+	// the auth token is sent verbatim as the password, so it must not be enabled
+	// without TLS. A client certificate means the server authenticates with that
+	// (REQUIRE X509) and expects an empty password.
+	reason := ""
+	switch {
+	case !tlsEnabled(config):
+		reason = "TLS is not enabled"
+	case tlsConfig != nil && (len(tlsConfig.Certificates) > 0 || tlsConfig.GetClientCertificate != nil):
+		reason = "a TLS client certificate is configured"
+	}
+	if reason != "" {
+		logrus.Warnf("No password supplied in datastore DSN and AWS credentials are available, but %s; not using RDS IAM authentication", reason)
+		return nil
 	}
 
 	logrus.Infof("No password supplied in datastore DSN; using AWS credential chain to generate RDS IAM authentication tokens for user %q", config.User)
 
-	if !tlsEnabled(config) {
-		logrus.Warnf("RDS IAM authentication requires TLS but none is configured; the connection is likely to be rejected")
-	}
-
-	// RDS answers an IAM login with the mysql_clear_password client plugin, as
-	// the auth token is sent verbatim as the password. The driver refuses that
-	// plugin unless cleartext passwords are explicitly allowed, which is why TLS
-	// matters above.
+	// The driver refuses the cleartext plugin unless explicitly allowed.
 	config.AllowCleartextPasswords = true
 
 	// The token is regenerated for every new connection, so the ~15 minute token
@@ -65,7 +77,11 @@ func applyAWSIAMAuth(config *mysql.Config) error {
 // tlsEnabled reports whether config will connect over TLS. TLS holds a config
 // supplied directly by kine and takes precedence over TLSConfig, which names a
 // registered config and is only resolved once the connector normalizes the
-// config.
+// config. A config allowed to fall back to plaintext (tls=preferred or
+// allowFallbackToPlaintext=true) does not count.
 func tlsEnabled(config *mysql.Config) bool {
+	if config.AllowFallbackToPlaintext {
+		return false
+	}
 	return config.TLS != nil || (config.TLSConfig != "" && config.TLSConfig != "false")
 }

@@ -15,21 +15,22 @@ import (
 // authenticate to Postgres via RDS IAM when no password is supplied in the
 // datastore DSN.
 //
-// Returns nil if the database is local or we are not in an AWS environment,
-// i.e. RDS IAM was not intended, so normal passwordless authentication remains in place.
-func awsIAMConnOptions(_ context.Context, config *pgx.ConnConfig) ([]stdlib.OptionOpenDB, error) {
+// Returns nil if RDS IAM was not intended or cannot be used safely, so normal
+// passwordless authentication remains in place.
+func awsIAMConnOptions(config *pgx.ConnConfig) []stdlib.OptionOpenDB {
 	// For a unix socket connection pgx carries the socket directory in Host,
 	// which counts as a local host along with loopback addresses.
-	token, err := aws.RDSIAMTokenGenerator(config.Host)
-	if err != nil || token == nil {
-		return nil, err
+	token := aws.RDSIAMTokenGenerator(config.Host)
+	if token == nil {
+		return nil
+	}
+
+	if reason := iamUnsupportedReason(config); reason != "" {
+		logrus.Warnf("No password supplied in datastore DSN and AWS credentials are available, but %s; not using RDS IAM authentication", reason)
+		return nil
 	}
 
 	logrus.Infof("No password supplied in datastore DSN; using AWS credential chain to generate RDS IAM authentication tokens for user %q", config.User)
-
-	if config.TLSConfig == nil {
-		logrus.Warnf("RDS IAM authentication requires TLS but sslmode appears to be disabled; the connection is likely to be rejected")
-	}
 
 	// The token is regenerated for every new connection, so the ~15 minute token
 	// lifetime is honoured as the connection pool opens and recycles connections.
@@ -43,5 +44,28 @@ func awsIAMConnOptions(_ context.Context, config *pgx.ConnConfig) ([]stdlib.Opti
 		connConfig.Password = password
 		return nil
 	}
-	return []stdlib.OptionOpenDB{stdlib.OptionBeforeConnect(hook)}, nil
+	return []stdlib.OptionOpenDB{stdlib.OptionBeforeConnect(hook)}
+}
+
+// iamUnsupportedReason reports why RDS IAM must not be used for config, or ""
+// if it can be. pgx tries config.Fallbacks with the same password, so every
+// attempt must use TLS (sslmode=prefer and allow add a plaintext attempt that
+// would leak the token) and target the host the token is signed for. A client
+// certificate means the server authenticates with that instead.
+func iamUnsupportedReason(config *pgx.ConnConfig) string {
+	if config.TLSConfig == nil {
+		return "TLS is not enabled (use sslmode=require or stricter)"
+	}
+	if len(config.TLSConfig.Certificates) > 0 || config.TLSConfig.GetClientCertificate != nil {
+		return "a TLS client certificate is configured"
+	}
+	for _, fb := range config.Fallbacks {
+		if fb.TLSConfig == nil {
+			return "the connection may fall back to plaintext (use sslmode=require or stricter)"
+		}
+		if fb.Host != config.Host || fb.Port != config.Port {
+			return "multiple hosts are configured"
+		}
+	}
+	return ""
 }

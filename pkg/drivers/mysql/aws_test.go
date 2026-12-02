@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	cryptotls "crypto/tls"
 	"errors"
 	"net"
 	"testing"
@@ -40,7 +41,7 @@ func TestApplyAWSIAMAuth_NoAWSConfig_SkipsAWS(t *testing.T) {
 	awstest.CleanEnv(t)
 
 	config := mustParseDSN(t, "user@tcp(mydb.abc123.us-east-1.rds.amazonaws.com:3306)/kine")
-	if err := applyAWSIAMAuth(config); err != nil {
+	if err := applyAWSIAMAuth(config, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if config.AllowCleartextPasswords {
@@ -48,16 +49,34 @@ func TestApplyAWSIAMAuth_NoAWSConfig_SkipsAWS(t *testing.T) {
 	}
 }
 
-// A region resolves (so we are in an AWS environment) but no credentials do:
-// RDS IAM is intended, so a failure to load credentials must be a hard error
-// rather than a silent fall back to passwordless auth.
-func TestApplyAWSIAMAuth_RegionButNoCredentials_Errors(t *testing.T) {
-	awstest.CleanEnv(t)
-	t.Setenv("AWS_REGION", "us-east-1")
-
-	config := mustParseDSN(t, "user@tcp(mydb.abc123.us-east-1.rds.amazonaws.com:3306)/kine")
-	if err := applyAWSIAMAuth(config); err == nil {
-		t.Fatal("expected an error when a region is configured but no credentials are available")
+// The cleartext password plugin must never be enabled without TLS, and a
+// client certificate means the server expects an empty password, so IAM is
+// skipped in both cases even with AWS credentials available.
+func TestApplyAWSIAMAuth_Unsupported_SkipsAWS(t *testing.T) {
+	tests := []struct {
+		name      string
+		dsn       string
+		tlsConfig *cryptotls.Config
+	}{
+		{name: "no tls", dsn: "user@tcp(mydb.abc123.us-east-1.rds.amazonaws.com:3306)/kine"},
+		{name: "tls=preferred", dsn: "user@tcp(mydb.abc123.us-east-1.rds.amazonaws.com:3306)/kine?tls=preferred"},
+		{
+			name:      "client certificate",
+			dsn:       "user@tcp(mydb.abc123.us-east-1.rds.amazonaws.com:3306)/kine?tls=true",
+			tlsConfig: &cryptotls.Config{Certificates: []cryptotls.Certificate{{}}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			awsCredentialEnv(t)
+			config := mustParseDSN(t, tt.dsn)
+			if err := applyAWSIAMAuth(config, tt.tlsConfig); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if config.AllowCleartextPasswords {
+				t.Fatal("expected cleartext passwords to stay disabled")
+			}
+		})
 	}
 }
 
@@ -67,7 +86,7 @@ func TestApplyAWSIAMAuth_UnixSocket_SkipsAWS(t *testing.T) {
 	awsCredentialEnv(t)
 
 	config := mustParseDSN(t, "root@unix(/var/run/mysqld/mysqld.sock)/kine")
-	if err := applyAWSIAMAuth(config); err != nil {
+	if err := applyAWSIAMAuth(config, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if config.AllowCleartextPasswords {
@@ -82,7 +101,7 @@ func TestApplyAWSIAMAuth_LocalHost_SkipsAWS(t *testing.T) {
 	awsCredentialEnv(t)
 
 	config := mustParseDSN(t, "root@tcp(127.0.0.1:3306)/kine")
-	if err := applyAWSIAMAuth(config); err != nil {
+	if err := applyAWSIAMAuth(config, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if config.AllowCleartextPasswords {
@@ -95,12 +114,17 @@ func TestApplyAWSIAMAuth_LocalHost_SkipsAWS(t *testing.T) {
 func TestApplyAWSIAMAuth_CredentialsAndRegion_EnablesIAM(t *testing.T) {
 	awsCredentialEnv(t)
 
-	config := mustParseDSN(t, "user@tcp(mydb.abc123.us-east-1.rds.amazonaws.com:3306)/kine?tls=true")
-	if err := applyAWSIAMAuth(config); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !config.AllowCleartextPasswords {
-		t.Fatal("expected cleartext passwords to be enabled for RDS IAM authentication")
+	for _, dsn := range []string{
+		"user@tcp(mydb.abc123.us-east-1.rds.amazonaws.com:3306)/kine?tls=true",
+		"user@tcp6([2600:1f18::1]:3306)/kine?tls=true",
+	} {
+		config := mustParseDSN(t, dsn)
+		if err := applyAWSIAMAuth(config, nil); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !config.AllowCleartextPasswords {
+			t.Fatalf("expected cleartext passwords to be enabled for RDS IAM authentication with %q", dsn)
+		}
 	}
 }
 
@@ -111,7 +135,7 @@ func TestApplyAWSIAMAuth_GeneratesTokenBeforeConnect(t *testing.T) {
 	awsCredentialEnv(t)
 
 	config := mustParseDSN(t, "user@tcp(mydb.abc123.us-east-1.rds.amazonaws.com:3306)/kine?tls=true")
-	if err := applyAWSIAMAuth(config); err != nil {
+	if err := applyAWSIAMAuth(config, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -143,6 +167,7 @@ func TestTLSEnabled(t *testing.T) {
 		{dsn: "user@tcp(db:3306)/kine?tls=false", want: false},
 		{dsn: "user@tcp(db:3306)/kine?tls=true", want: true},
 		{dsn: "user@tcp(db:3306)/kine?tls=skip-verify", want: true},
+		{dsn: "user@tcp(db:3306)/kine?tls=preferred", want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.dsn, func(t *testing.T) {

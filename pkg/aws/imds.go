@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"os"
@@ -11,10 +12,11 @@ import (
 )
 
 const (
-	// imdsTimeout bounds the blocking calls made to the EC2 instance metadata
-	// endpoint, so a non-AWS environment fails fast instead of hanging on the
-	// link-local address.
-	imdsTimeout = 5 * time.Second
+	// imdsRegionTimeout bounds the whole IMDS region lookup (token PUT plus
+	// region GET). On EC2 the metadata service answers in milliseconds, and the
+	// lookup runs for every passwordless remote DSN, so keep it short to avoid
+	// stalling startup on networks that silently drop link-local traffic.
+	imdsRegionTimeout = 1 * time.Second
 
 	// imdsRegionPath is the IMDS path holding the instance's region. The
 	// remaining IMDS endpoint, path and header values are taken from minio-go's
@@ -27,14 +29,18 @@ const (
 // cannot be obtained. Any failure (most commonly: not running on EC2) yields an
 // empty string.
 func regionFromIMDS() string {
-	client := &http.Client{Timeout: imdsTimeout}
+	ctx, cancel := context.WithTimeout(context.Background(), imdsRegionTimeout)
+	defer cancel()
+	client := &http.Client{}
 	endpoint := imdsEndpoint()
 
 	// IMDSv2 requires a short-lived session token; IMDSv1 does not. Attempt to
 	// obtain one but proceed without it so token-less instances still resolve.
-	token := imdsToken(client, endpoint)
+	// If the token request times out, the shared deadline also fails the region
+	// request, so a non-EC2 host pays the timeout only once.
+	token := imdsToken(ctx, client, endpoint)
 
-	req, err := http.NewRequest(http.MethodGet, endpoint+imdsRegionPath, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+imdsRegionPath, nil)
 	if err != nil {
 		return ""
 	}
@@ -58,8 +64,8 @@ func regionFromIMDS() string {
 
 // imdsToken fetches an IMDSv2 session token. It returns an empty string on any
 // failure, so callers can fall back to token-less IMDSv1.
-func imdsToken(client *http.Client, endpoint string) string {
-	req, err := http.NewRequest(http.MethodPut, endpoint+credentials.TokenPath, nil)
+func imdsToken(ctx context.Context, client *http.Client, endpoint string) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint+credentials.TokenPath, nil)
 	if err != nil {
 		return ""
 	}

@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -44,15 +45,16 @@ type TokenGenerator func(endpoint, dbUser string) (string, error)
 // datastore DSN that carries no password and connects to host, and if so
 // returns a generator for the per-connection authentication tokens.
 //
-// A nil generator and no error are returned when host is local or when no AWS
-// region is configured, i.e. RDS IAM was not intended; callers should then
-// leave normal passwordless authentication in place.
-func RDSIAMTokenGenerator(host string) (TokenGenerator, error) {
+// A nil generator is returned when host is local, when no AWS region is
+// configured, or when no AWS credentials can be loaded, i.e. RDS IAM was not
+// intended or cannot work; callers should then leave normal passwordless
+// authentication in place.
+func RDSIAMTokenGenerator(host string) TokenGenerator {
 	// An RDS instance is always reached over the network, so a local database is
 	// one that was never meant to use RDS IAM — even when kine itself runs in AWS.
 	if isLocalHost(host) {
 		logrus.Debugf("No password supplied in datastore DSN and %q is a local host; assuming non-AWS passwordless authentication", host)
-		return nil, nil
+		return nil
 	}
 
 	// A configured region is the signal for whether we are in an AWS environment.
@@ -63,22 +65,26 @@ func RDSIAMTokenGenerator(host string) (TokenGenerator, error) {
 	region := Region()
 	if region == "" {
 		logrus.Debugf("No password supplied in datastore DSN and no AWS region is configured (AWS_REGION/AWS_DEFAULT_REGION); assuming non-AWS passwordless authentication")
-		return nil, nil
+		return nil
 	}
 
 	logrus.Debugf("AWS region %q configured; loading AWS credentials for RDS IAM authentication", region)
 
-	// A region is configured, so this is an AWS environment and RDS IAM is the
-	// intended authentication method. Credentials are now mandatory: a failure to
-	// load them is a misconfiguration rather than a reason to fall back to
-	// passwordless auth.
+	// A region alone does not prove RDS IAM was intended: kine may run on EC2
+	// without an instance role and connect to a database using trust or client
+	// certificate auth. Without credentials, leave passwordless auth in place,
+	// but warn since this is also how a misconfigured IAM setup presents.
 	creds := Credentials()
 	val, err := Retrieve(creds)
-	if err != nil {
-		return nil, fmt.Errorf("AWS region %q is configured but AWS credentials could not be loaded for RDS IAM authentication: %w", region, err)
+	if err == nil && val.AccessKeyID == "" {
+		err = providerErrors()
+		if err == nil {
+			err = errors.New("no credential source found")
+		}
 	}
-	if val.AccessKeyID == "" {
-		return nil, fmt.Errorf("AWS region %q is configured but the AWS credential chain returned no credentials for RDS IAM authentication", region)
+	if err != nil {
+		logrus.Warnf("No password supplied in datastore DSN and AWS region %q is configured, but AWS credentials could not be loaded; not using RDS IAM authentication: %v", region, err)
+		return nil
 	}
 
 	return func(endpoint, dbUser string) (string, error) {
@@ -92,7 +98,7 @@ func RDSIAMTokenGenerator(host string) (TokenGenerator, error) {
 			return "", fmt.Errorf("failed to generate RDS IAM authentication token: %w", err)
 		}
 		return token, nil
-	}, nil
+	}
 }
 
 // isLocalHost reports whether host refers to a database on the local machine

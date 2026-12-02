@@ -47,6 +47,10 @@ Kine supports IAM database authentication for PostgreSQL and MySQL/MariaDB: http
 
 By default, the AWS region used for authentication will match the environment where kine is being run (via IMDS lookup), however this can be overridden by setting environment variable `AWS_REGION`.
 
+IAM authentication is used when the connection string has no password and AWS credentials can be loaded from environment variables, static keys in the shared credentials file, or the EC2/ECS/EKS (IRSA, Pod Identity) IAM role. Shared-config profiles that assume a role or use SSO (`role_arn`, `sso_*`, `credential_process`) are not supported.
+
+The connection must use TLS for every attempt (for PostgreSQL, `sslmode=require` or stricter), must target a single host, and must not use a TLS client certificate. Otherwise kine logs a warning and connects without a password.
+
 ### PostgreSQL
 
 Create an IAM user in PostgreSQL with these grants:

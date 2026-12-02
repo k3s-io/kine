@@ -256,7 +256,7 @@ func prepareConfig(dataSourceName string, tlsConfig *cryptotls.Config) (*mysql.C
 
 	if config.Passwd == "" {
 		// try AWS RDS IAM authentication
-		if err := applyAWSIAMAuth(config); err != nil {
+		if err := applyAWSIAMAuth(config, tlsConfig); err != nil {
 			return nil, err
 		}
 	}

@@ -69,11 +69,7 @@ const rdsHost = "mydb.abc123.us-east-1.rds.amazonaws.com"
 func TestRDSIAMTokenGenerator_NoAWSConfig_SkipsAWS(t *testing.T) {
 	awstest.CleanEnv(t)
 
-	token, err := RDSIAMTokenGenerator(rdsHost)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if token != nil {
+	if RDSIAMTokenGenerator(rdsHost) != nil {
 		t.Fatal("expected a nil generator when AWS config cannot be loaded")
 	}
 }
@@ -99,30 +95,22 @@ func TestRDSIAMTokenGenerator_LocalHost_SkipsAWS(t *testing.T) {
 			t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
 			t.Setenv("AWS_REGION", "us-east-1")
 
-			token, err := RDSIAMTokenGenerator(host)
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if token != nil {
+			if RDSIAMTokenGenerator(host) != nil {
 				t.Fatalf("expected a nil generator for local host %q", host)
 			}
 		})
 	}
 }
 
-// A region resolves (so we are in an AWS environment) but no credentials do:
-// RDS IAM is intended, so a failure to load credentials must be a hard error
-// rather than a silent fall back to passwordless auth.
-func TestRDSIAMTokenGenerator_RegionButNoCredentials_Errors(t *testing.T) {
+// A region resolves but no credentials do, e.g. EC2 without an instance role
+// connecting to a database with trust or certificate auth: RDS IAM cannot work,
+// so passwordless auth must be left in place rather than failing startup.
+func TestRDSIAMTokenGenerator_RegionButNoCredentials_SkipsAWS(t *testing.T) {
 	awstest.CleanEnv(t)
 	t.Setenv("AWS_REGION", "us-east-1")
 
-	token, err := RDSIAMTokenGenerator(rdsHost)
-	if err == nil {
-		t.Fatal("expected an error when a region is configured but no credentials are available")
-	}
-	if token != nil {
-		t.Fatal("expected a nil generator on error")
+	if RDSIAMTokenGenerator(rdsHost) != nil {
+		t.Fatal("expected a nil generator when no credentials are available")
 	}
 }
 
@@ -134,10 +122,7 @@ func TestRDSIAMTokenGenerator_CredentialsAndRegion_ReturnsGenerator(t *testing.T
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
 	t.Setenv("AWS_REGION", "us-east-1")
 
-	token, err := RDSIAMTokenGenerator(rdsHost)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	token := RDSIAMTokenGenerator(rdsHost)
 	if token == nil {
 		t.Fatal("expected a generator when both a region and credentials are available")
 	}
