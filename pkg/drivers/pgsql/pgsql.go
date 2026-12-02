@@ -84,6 +84,8 @@ var (
 	createDB = `CREATE DATABASE "%s";`
 )
 
+// New creates a new server.Backend using the pgsql driver.
+// Note that the passed drivers.Config may be mutated and should not be reused to create multiple backends.
 func New(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (bool, server.Backend, error) {
 	dialect, err := openDialect(ctx, wg, cfg)
 	if err != nil {
@@ -181,26 +183,35 @@ func openDialect(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (
 		}
 		return startKey
 	}
-	if err := setup(dialect.DB); err != nil {
+	var version string
+	if err := dialect.DB.QueryRowContext(ctx, "SELECT version()").Scan(&version); err != nil {
+		return nil, fmt.Errorf("query database version: %w", err)
+	}
+	isCockroach := strings.Contains(strings.ToLower(version), "cockroachdb")
+	if err := setup(dialect.DB, isCockroach); err != nil {
 		return nil, err
 	}
 
-	return &postgresDialect{dialect}, nil
+	if isCockroach {
+		// At SERIALIZABLE, CockroachDB can reject a batch at commit if its timestamp advances
+		// and concurrent writes max(id) or it has too many reads to replay (#850).
+		// READ COMMITTED avoids that read refresh, and the FOR UPDATE lock serializes compactors.
+		// PostgreSQL could use the same locking read at READ COMMITTED but for now
+		// Keep its existing SERIALIZABLE transaction snapshot isolation
+		cfg.CompactIsolation = sql.LevelReadCommitted
+		dialect.CompactRevSQL = dialect.CompactRevSQL.Appendf("FOR UPDATE")
+	}
+	return &postgresDialect{Generic: dialect}, nil
 }
 
-func setup(db *sql.DB) error {
+func setup(db *sql.DB, isCockroach bool) error {
 	logrus.Infof("Configuring database table schema and indexes, this may take a moment...")
-	var version string
-	collationSupported := true
-	if err := db.QueryRow("select version()").Scan(&version); err == nil && strings.Contains(strings.ToLower(version), "cockroachdb") {
-		// CockroadDB does not seem to support "C" as a collation
-		// It looks like it's using golang.org/x/text/language and ends up calling something like v, err := language.Parse("C")
-		// which parses it as a BCP47 language tag instead of a collation.
-		collationSupported = false
-	}
 
 	for _, stmt := range schema {
-		if !collationSupported {
+		if isCockroach {
+			// CockroadDB does not seem to support "C" as a collation
+			// It looks like it's using golang.org/x/text/language and ends up calling something like v, err := language.Parse("C")
+			// which parses it as a BCP47 language tag instead of a collation.
 			stmt = strings.ReplaceAll(stmt, ` COLLATE "C"`, "")
 		}
 		logrus.Tracef("SETUP EXEC : %v", query.Strip(stmt))
@@ -217,7 +228,7 @@ func setup(db *sql.DB) error {
 		if i >= int(schemaVersion) {
 			break
 		}
-		if !collationSupported {
+		if isCockroach {
 			stmt = strings.ReplaceAll(stmt, ` COLLATE "C"`, "")
 		}
 		if stmt == "" {
