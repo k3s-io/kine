@@ -49,8 +49,10 @@ var (
 		WHERE COALESCE((SELECT MAX(id) FROM kine WHERE name = ?), 0) = ?
 		  AND (SELECT CASE WHEN COALESCE((SELECT deleted FROM ikv), 1) = 1 THEN (SELECT bits = 2 FROM op) ELSE (SELECT bits < 2 FROM op) END) %s
 		`
-	CurrentRevSQL  = `SELECT MAX(id) AS current_rev FROM kine`
-	CompactRevSQL  = `SELECT MAX(prev_revision) AS compact_rev FROM kine WHERE name = 'compact_rev_key'`
+	CurrentRevSQL = `SELECT MAX(id) AS current_rev FROM kine`
+	CompactRevSQL = `SELECT prev_revision AS compact_rev FROM kine
+		WHERE name = 'compact_rev_key' AND prev_revision IS NOT NULL
+		ORDER BY prev_revision DESC LIMIT 1`
 	BetweenNameSQL = `SELECT MAX(id) AS id FROM kine WHERE name >= ? AND name < ? %s GROUP BY name`
 	EqualsNameSQL  = `SELECT MAX(id) AS id FROM kine WHERE name = ? %s`
 	AnyNameSQL     = `SELECT MAX(id) AS id FROM kine %s GROUP BY name`
@@ -377,8 +379,18 @@ func (d *Generic) GetCompactRevision(ctx context.Context) (int64, error) {
 
 func (d *Generic) SetCompactRevision(ctx context.Context, revision int64) error {
 	logrus.Tracef("SETCOMPACTREVISION %v", revision)
-	_, err := d.execute(ctx, d.UpdateCompactSQL, revision)
-	return err
+	result, err := d.execute(ctx, d.UpdateCompactSQL, revision)
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return errors.New("compact revision update affected no rows")
+	}
+	return nil
 }
 
 func (d *Generic) Compact(ctx context.Context, from, to int64) (int64, error) {
