@@ -254,6 +254,13 @@ func prepareConfig(dataSourceName string, tlsConfig *cryptotls.Config) (*mysql.C
 	config.DBName = dbName
 	config.DialFunc = dialer.CachingDialer.DialContext
 
+	if config.Passwd == "" {
+		// try AWS RDS IAM authentication
+		if err := applyAWSIAMAuth(config, tlsConfig); err != nil {
+			return nil, err
+		}
+	}
+
 	return config, nil
 }
 

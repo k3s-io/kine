@@ -40,3 +40,43 @@ k3s server --datastore-endpoint "mysql://root:$PASSWORD@tcp(localhost:3306)/kine
 ```
 
 And that's it! You can now use `k3s` with `mysql` as a db.
+
+## Using with AWS RDS IAM authentication
+
+Kine supports IAM database authentication for PostgreSQL and MySQL/MariaDB: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html
+
+By default, the AWS region used for authentication will match the environment where kine is being run (via IMDS lookup), however this can be overridden by setting environment variable `AWS_REGION`.
+
+IAM authentication is used when the connection string has no password and AWS credentials can be loaded from environment variables, static keys in the shared credentials file, or the EC2/ECS/EKS (IRSA, Pod Identity) IAM role. Shared-config profiles that assume a role or use SSO (`role_arn`, `sso_*`, `credential_process`) are not supported.
+
+The connection must use TLS for every attempt (for PostgreSQL, `sslmode=require` or stricter), must target a single host, and must not use a TLS client certificate. Otherwise kine logs a warning and connects without a password.
+
+### PostgreSQL
+
+Create an IAM user in PostgreSQL with these grants:
+
+```sql
+CREATE USER iam_user_kine CREATEDB;
+GRANT rds_iam TO iam_user_kine;
+```
+
+Specify the user in the connection string without a password e.g.
+
+```bash
+kine --endpoint "postgres://iam_user_kine@$RDS_HOST:5432/kine?sslmode=verify-full&sslrootcert=rds-global-bundle.pem"
+```
+
+### MySQL/MariaDB
+
+Create an IAM user in MySQL/MariaDB with these grants:
+
+```sql
+CREATE USER 'iam_user_kine'@'%' IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS';
+GRANT ALL PRIVILEGES ON `kine`.* TO 'iam_user_kine'@'%';
+```
+
+Specify the user in the connection string without a password e.g.
+
+```bash
+kine --endpoint "mysql://iam_user_kine@tcp($RDS_HOST:3306)/kine" --ca-file rds-global-bundle.pem
+```
