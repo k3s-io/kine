@@ -29,30 +29,26 @@ import (
 )
 
 const (
-	defaultDSN = "postgres://postgres:postgres@localhost/"
+	defaultDSN  = "postgres://postgres:postgres@localhost/"
+	kineColumns = `id BIGSERIAL PRIMARY KEY,
+		name text COLLATE "C",
+		created INTEGER,
+		deleted INTEGER,
+		create_revision BIGINT,
+		prev_revision BIGINT,
+		lease INTEGER,
+		value bytea,
+		old_value bytea`
 )
 
 var (
-	schema = []string{
-		`CREATE TABLE IF NOT EXISTS kine
- 			(
-				id BIGSERIAL PRIMARY KEY,
-				name text COLLATE "C",
-				created INTEGER,
-				deleted INTEGER,
-				create_revision BIGINT,
-				prev_revision BIGINT,
- 				lease INTEGER,
- 				value bytea,
- 				old_value bytea
- 			);`,
-
-		`CREATE INDEX IF NOT EXISTS kine_name_index ON kine (name)`,
-		`CREATE INDEX IF NOT EXISTS kine_name_id_index ON kine (name,id)`,
-		`CREATE INDEX IF NOT EXISTS kine_id_deleted_index ON kine (id,deleted)`,
-		`CREATE INDEX IF NOT EXISTS kine_prev_revision_index ON kine (prev_revision)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS kine_name_prev_revision_uindex ON kine (name, prev_revision)`,
-		`CREATE INDEX IF NOT EXISTS kine_list_query_index on kine(name, id DESC, deleted)`,
+	indexes = []struct{ kind, name, columns string }{
+		{"INDEX", "kine_name_index", "name"},
+		{"INDEX", "kine_name_id_index", "name, id"},
+		{"INDEX", "kine_id_deleted_index", "id, deleted"},
+		{"INDEX", "kine_prev_revision_index", "prev_revision"},
+		{"UNIQUE INDEX", "kine_name_prev_revision_uindex", "name, prev_revision"},
+		{"INDEX", "kine_list_query_index", "name, id DESC, deleted"},
 	}
 
 	listFmt = `
@@ -204,24 +200,39 @@ func openDialect(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (
 	return &postgresDialect{Generic: dialect}, nil
 }
 
+func schemaStatements(isCockroach bool) []string {
+	columns := kineColumns
+	if isCockroach {
+		// CockroadDB does not seem to support "C" as a collation
+		// It looks like it's using golang.org/x/text/language and ends up calling something like v, err := language.Parse("C")
+		// which parses it as a BCP47 language tag instead of a collation.
+		columns = strings.ReplaceAll(columns, ` COLLATE "C"`, "")
+		// Defining indexes with the table avoids a separate schema change per index.
+		for _, idx := range indexes {
+			columns += fmt.Sprintf(",\n\t\t%s %s (%s)", idx.kind, idx.name, idx.columns)
+		}
+	}
+
+	statements := []string{"CREATE TABLE IF NOT EXISTS kine (" + columns + ")"}
+	// Existing tables may still need indexes added by a newer Kine version.
+	for _, idx := range indexes {
+		statements = append(statements, fmt.Sprintf("CREATE %s IF NOT EXISTS %s ON kine (%s)", idx.kind, idx.name, idx.columns))
+	}
+	return statements
+}
+
 func setup(db *sql.DB, isCockroach bool) error {
 	logrus.Infof("Configuring database table schema and indexes, this may take a moment...")
 
-	for _, stmt := range schema {
-		if isCockroach {
-			// CockroadDB does not seem to support "C" as a collation
-			// It looks like it's using golang.org/x/text/language and ends up calling something like v, err := language.Parse("C")
-			// which parses it as a BCP47 language tag instead of a collation.
-			stmt = strings.ReplaceAll(stmt, ` COLLATE "C"`, "")
-		}
+	for _, stmt := range schemaStatements(isCockroach) {
 		logrus.Tracef("SETUP EXEC : %v", query.Strip(stmt))
 		if _, err := db.Exec(stmt); err != nil {
 			return err
 		}
 	}
 
-	// Run enabled schama migrations.
-	// Note that the schema created by the `schema` var is always the latest revision;
+	// Run enabled schema migrations.
+	// A newly created schema is always the latest revision;
 	// migrations should handle deltas between prior schema versions.
 	schemaVersion, _ := strconv.ParseUint(os.Getenv("KINE_SCHEMA_MIGRATION"), 10, 64)
 	for i, stmt := range schemaMigrations {
