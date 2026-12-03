@@ -29,7 +29,23 @@ import (
 )
 
 const (
-	defaultDSN = "postgres://postgres:postgres@localhost/"
+	defaultDSN           = "postgres://postgres:postgres@localhost/"
+	insertConflictClause = "ON CONFLICT (name, prev_revision) DO NOTHING"
+
+	// The newest row supplies both the compare revision and the previous value.
+	// The unique (name, prev_revision) index still arbitrates concurrent writers.
+	insertReturningSQL = `
+		WITH op AS (SELECT CAST(? AS INTEGER) AS bits, CAST(? AS BIGINT) AS previous_id)
+		INSERT INTO kine(name, created, deleted, create_revision, prev_revision, lease, value, old_value)
+		SELECT ?, ?, ?,
+			CASE WHEN latest.deleted = 0 THEN COALESCE(NULLIF(latest.create_revision, 0), op.previous_id) ELSE 0 END,
+			?, ?, ?, CASE WHEN latest.deleted = 0 THEN latest.value END
+		FROM op LEFT JOIN (
+			SELECT id, deleted, create_revision, value FROM kine WHERE name = ? ORDER BY id DESC LIMIT 1
+		) AS latest ON TRUE
+		WHERE COALESCE(latest.id, 0) = ?
+		  AND CASE WHEN COALESCE(latest.deleted, 1) = 1 THEN op.bits = 2 ELSE op.bits < 2 END
+		` + insertConflictClause + ` RETURNING id`
 )
 
 var (
@@ -84,6 +100,21 @@ var (
 	createDB = `CREATE DATABASE "%s";`
 )
 
+// A key is live at the requested revision if its newest row is also its
+// newest live row. Both maxima can be computed in one pass over the range.
+func countSQL(where string, historical bool) string {
+	revisions := "(" + generic.CurrentRevSQL + ")"
+	if historical {
+		revisions += ", (" + generic.CompactRevSQL + ")"
+	}
+	return fmt.Sprintf(`
+		SELECT %s, COUNT(*)
+		FROM (
+			SELECT name FROM kine %s GROUP BY name
+			HAVING MAX(id) = MAX(CASE WHEN deleted = 0 THEN id END) OR ?
+		) AS counted_keys`, revisions, where)
+}
+
 // New creates a new server.Backend using the pgsql driver.
 // Note that the passed drivers.Config may be mutated and should not be reused to create multiple backends.
 func New(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (bool, server.Backend, error) {
@@ -91,11 +122,17 @@ func New(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (bool, se
 	if err != nil {
 		return false, nil, err
 	}
-	return true, logstructured.New(sqllog.New(dialect, wg, cfg)), nil
+	log := sqllog.New(dialect, wg, cfg)
+	backend := logstructured.New(log)
+	if !dialect.isCockroach {
+		return true, &postgresBackend{LogStructured: backend, log: log}, nil
+	}
+	return true, backend, nil
 }
 
 type postgresDialect struct {
 	*generic.Generic
+	isCockroach bool
 }
 
 func isRevisionConflict(err error) bool {
@@ -127,7 +164,7 @@ func openDialect(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (
 		ParamCharacter: "$",
 		Numbered:       true,
 		IntegerType:    "INTEGER",
-		ConflictPost:   "ON CONFLICT (name, prev_revision) DO NOTHING",
+		ConflictPost:   insertConflictClause,
 	}
 	dialect, err := generic.OpenDB(ctx, wg, "pgx", connector, cfg.ConnectionPoolConfig, opts, cfg.MetricsRegisterer)
 	if err != nil {
@@ -188,6 +225,15 @@ func openDialect(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (
 		return nil, fmt.Errorf("query database version: %w", err)
 	}
 	isCockroach := strings.Contains(strings.ToLower(version), "cockroachdb")
+	dialect.AfterSingleOldValSQL = query.New(generic.AfterSQL("name = ? AND id > ?"), opts, "AfterSingleOldVal")
+	const keyRange = "WHERE name >= ? AND name < ?"
+	dialect.CountAllCurrentSQL = query.New(countSQL("", false), opts, "CountAllCurrent")
+	dialect.CountCurrentSQL = query.New(countSQL(keyRange, false), opts, "CountCurrent")
+	dialect.CountAllRevisionSQL = query.New(countSQL("WHERE id <= ?", true), opts, "CountAllRevision")
+	dialect.CountRevisionSQL = query.New(countSQL(keyRange+" AND id <= ?", true), opts, "CountRevision")
+	if !isCockroach {
+		dialect.InsertReturningSQL = query.New(insertReturningSQL, opts, "InsertReturning")
+	}
 	if err := setup(dialect.DB, isCockroach); err != nil {
 		return nil, err
 	}
@@ -201,7 +247,7 @@ func openDialect(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (
 		cfg.CompactIsolation = sql.LevelReadCommitted
 		dialect.CompactRevSQL = dialect.CompactRevSQL.Appendf("FOR UPDATE")
 	}
-	return &postgresDialect{Generic: dialect}, nil
+	return &postgresDialect{Generic: dialect, isCockroach: isCockroach}, nil
 }
 
 func setup(db *sql.DB, isCockroach bool) error {
