@@ -55,6 +55,7 @@ var (
 		// Creating an empty migration to ensure that postgresql and mysql migrations match up
 		// with each other for a give value of KINE_SCHEMA_MIGRATION env var
 		``,
+		``,
 	}
 	createDB = "CREATE DATABASE IF NOT EXISTS `%s`;"
 )

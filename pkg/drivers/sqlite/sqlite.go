@@ -46,6 +46,8 @@ var (
 	schemaMigrations = []string{
 		``,
 		`PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql = 'CREATE TABLE kine (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, created INTEGER, deleted INTEGER, create_revision INTEGER, prev_revision INTEGER, lease INTEGER, value BLOB, old_value BLOB)' WHERE type='table' AND name == 'kine' AND tbl_name = 'kine'; PRAGMA writable_schema=RESET`,
+		// PostgreSQL migration 3 does not apply to SQLite.
+		``,
 	}
 )
 

@@ -47,12 +47,16 @@ var (
  				old_value bytea
  			);`,
 
-		`CREATE INDEX IF NOT EXISTS kine_name_index ON kine (name)`,
-		`CREATE INDEX IF NOT EXISTS kine_name_id_index ON kine (name,id)`,
 		`CREATE INDEX IF NOT EXISTS kine_id_deleted_index ON kine (id,deleted)`,
-		`CREATE INDEX IF NOT EXISTS kine_prev_revision_index ON kine (prev_revision)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS kine_name_prev_revision_uindex ON kine (name, prev_revision)`,
 		`CREATE INDEX IF NOT EXISTS kine_list_query_index on kine(name, id DESC, deleted)`,
+	}
+
+	// Keep the existing CockroachDB indexes until their query plans have been evaluated.
+	cockroachIndexes = []string{
+		`CREATE INDEX IF NOT EXISTS kine_name_index ON kine (name)`,
+		`CREATE INDEX IF NOT EXISTS kine_name_id_index ON kine (name,id)`,
+		`CREATE INDEX IF NOT EXISTS kine_prev_revision_index ON kine (prev_revision)`,
 	}
 
 	listFmt = `
@@ -80,6 +84,8 @@ var (
 		// It is important to set the collation to "C" to ensure that LIKE and COMPARISON
 		// queries use the index.
 		`ALTER TABLE kine ALTER COLUMN name SET DATA TYPE TEXT COLLATE "C" USING name::TEXT COLLATE "C"`,
+		// The list index covers name and (name, id); compaction finds rows by id range.
+		`DROP INDEX IF EXISTS kine_name_index, kine_name_id_index, kine_prev_revision_index`,
 	}
 	createDB = `CREATE DATABASE "%s";`
 )
@@ -207,7 +213,11 @@ func openDialect(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (
 func setup(db *sql.DB, isCockroach bool) error {
 	logrus.Infof("Configuring database table schema and indexes, this may take a moment...")
 
-	for _, stmt := range schema {
+	statements := schema
+	if isCockroach {
+		statements = append(append([]string(nil), schema...), cockroachIndexes...)
+	}
+	for _, stmt := range statements {
 		if isCockroach {
 			// CockroadDB does not seem to support "C" as a collation
 			// It looks like it's using golang.org/x/text/language and ends up calling something like v, err := language.Parse("C")
@@ -227,6 +237,9 @@ func setup(db *sql.DB, isCockroach bool) error {
 	for i, stmt := range schemaMigrations {
 		if i >= int(schemaVersion) {
 			break
+		}
+		if i == 2 && isCockroach {
+			continue
 		}
 		if isCockroach {
 			stmt = strings.ReplaceAll(stmt, ` COLLATE "C"`, "")
