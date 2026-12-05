@@ -109,7 +109,9 @@ kine \
 `node-id` defaults to the pod hostname, and peer bind / advertise addresses are
 derived from `service-name` automatically. All three nodes use the same DSN and
 flags — no per-node configuration needed. S3 credentials come from
-`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (or IRSA, etc.) in the pod env.
+`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` in the pod env. To use IRSA or
+another ambient source instead, also pass `--s3-profile default` (or set
+`AWS_PROFILE`); with neither static keys nor a profile, kine refuses to start.
 
 **Three-node cluster (manual peer config):**
 

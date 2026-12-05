@@ -288,7 +288,7 @@ func peerTLSCredentials(certFile, keyFile, caFile string, skipVerify bool) (serv
 		return nil, nil, nil
 	}
 	if certFile == "" || keyFile == "" || caFile == "" {
-		return nil, nil, errors.New("peer TLS requires peer-cert-file, peer-key-file, and peer-ca-file together")
+		return nil, nil, errors.New("peer TLS requires --cert-file, --key-file, and --ca-file together")
 	}
 
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
