@@ -250,8 +250,8 @@ github.com/stretchr/testify v1.8.4/go.mod h1:sz/lmYIOXD/1dqDmKjjqLyZ2RngseejIcXl
 github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
-github.com/t4db/t4 v1.6.0 h1:9xc1KJNq3G6PH+lLHqt4q+osJhzBKSitWIg3pgKEC3Y=
-github.com/t4db/t4 v1.6.0/go.mod h1:WNGXfcdkqENI5ur1Bwkz0RvtAsEInxGpualOxgW/6/A=
+github.com/t4db/t4 v1.7.1 h1:PrMgrTaHIfvkUdFFcOP2N7BLGst0fDowvc4bz0kSLNA=
+github.com/t4db/t4 v1.7.1/go.mod h1:WNGXfcdkqENI5ur1Bwkz0RvtAsEInxGpualOxgW/6/A=
 github.com/tidwall/btree v1.8.2 h1:mTY5iM4UTh2e80TG7RHDQQmnAY3xGNQA/DbU0olkhkA=
 github.com/tidwall/btree v1.8.2/go.mod h1:jBbTdUWhSZClZWoDg54VnvV7/54modSOzDN7VXftj1A=
 github.com/tinylib/msgp v1.6.4 h1:mOwYbyYDLPj35mkA2BjjYejgJk9BuHxDdvRnb6v2ZcQ=
