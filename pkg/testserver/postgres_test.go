@@ -1,7 +1,6 @@
 package testserver
 
 import (
-	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -15,15 +14,9 @@ func TestPostgresCreateAtFilledRevision(t *testing.T) {
 	if !strings.HasPrefix(endpoint, "postgres://") {
 		t.Skip("KINE_ENDPOINT env var is not a postgres DSN")
 	}
-	cfg := NewTestConfig(t)
-	cfg.ListenClientUrls[0] = url.URL{Scheme: "http", Host: "127.0.0.1:0"}
-	client := RunEtcd(t, cfg)
+	client := RunEtcd(t)
 	defer client.Close()
 
-	endpoint, err := setDatabasePath(endpoint, cfg.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx := t.Context()
 	db, err := pgx.Connect(ctx, endpoint)
 	if err != nil {

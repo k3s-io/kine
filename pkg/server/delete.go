@@ -8,31 +8,31 @@ import (
 	"go.etcd.io/etcd/api/v3/mvccpb"
 )
 
-func isDelete(txn *etcdserverpb.TxnRequest) (int64, string, bool, bool) {
+func isDelete(txn *etcdserverpb.TxnRequest) (int64, string, bool, bool, bool) {
+	// bare delete with no compare
 	if len(txn.Compare) == 0 &&
 		len(txn.Failure) == 0 &&
 		len(txn.Success) == 2 &&
 		txn.Success[0].GetRequestRange() != nil &&
 		txn.Success[1].GetRequestDeleteRange() != nil {
 		rng := txn.Success[1].GetRequestDeleteRange()
-		return 0, string(rng.Key), rng.PrevKv, true
+		return 0, string(rng.Key), rng.PrevKv, false, true
 	}
+	// compare on mod with optional get on failure
 	if len(txn.Compare) == 1 &&
 		txn.Compare[0].Target == etcdserverpb.Compare_MOD &&
 		txn.Compare[0].Result == etcdserverpb.Compare_EQUAL &&
-		len(txn.Failure) == 1 &&
-		txn.Failure[0].GetRequestRange() != nil &&
 		len(txn.Success) == 1 &&
 		txn.Success[0].GetRequestDeleteRange() != nil {
-		return txn.Compare[0].GetModRevision(), string(txn.Success[0].GetRequestDeleteRange().Key), txn.Success[0].GetRequestDeleteRange().PrevKv, true
+		return txn.Compare[0].GetModRevision(), string(txn.Success[0].GetRequestDeleteRange().Key), txn.Success[0].GetRequestDeleteRange().PrevKv, (len(txn.Failure) == 1 && txn.Failure[0].GetRequestRange() != nil), true
 	}
-	return 0, "", false, false
+	return 0, "", false, false, false
 }
 
-func (l *LimitedServer) delete(ctx context.Context, key string, revision int64, prevKV bool) (*etcdserverpb.TxnResponse, error) {
+func (l *LimitedServer) delete(ctx context.Context, key string, revision int64, prevKV, getOnFailure bool) (*etcdserverpb.TxnResponse, error) {
 	rev, kv, ok, err := l.backend.Delete(ctx, key, revision)
 	if logrus.IsLevelEnabled(logrus.TraceLevel) {
-		logrus.Tracef("DELETE key=%s, revision=%d, currentRev=%d", key, revision, rev)
+		logrus.Tracef("DELETE key=%s, revision=%d, currentRev=%d, prevKV=%v, getOnFailure=%v", key, revision, rev, prevKV, getOnFailure)
 	}
 
 	if err != nil {
@@ -40,21 +40,24 @@ func (l *LimitedServer) delete(ctx context.Context, key string, revision int64, 
 	}
 
 	var kvs []*mvccpb.KeyValue
+
 	if !ok {
-		kvs = toKVs(kv)
-		return &etcdserverpb.TxnResponse{
-			Header: &etcdserverpb.ResponseHeader{Revision: rev},
-			Responses: []*etcdserverpb.ResponseOp{
-				{
-					Response: &etcdserverpb.ResponseOp_ResponseRange{
-						ResponseRange: &etcdserverpb.RangeResponse{
-							Header: &etcdserverpb.ResponseHeader{Revision: rev},
-							Kvs:    kvs,
-							Count:  int64(len(kvs)),
-						},
+		var responses []*etcdserverpb.ResponseOp
+		if getOnFailure {
+			kvs = toKVs(kv)
+			responses = append(responses, &etcdserverpb.ResponseOp{
+				Response: &etcdserverpb.ResponseOp_ResponseRange{
+					ResponseRange: &etcdserverpb.RangeResponse{
+						Header: &etcdserverpb.ResponseHeader{Revision: rev},
+						Kvs:    kvs,
+						Count:  int64(len(kvs)),
 					},
 				},
-			},
+			})
+		}
+		return &etcdserverpb.TxnResponse{
+			Header:    &etcdserverpb.ResponseHeader{Revision: rev},
+			Responses: responses,
 			Succeeded: false,
 		}, nil
 	}
