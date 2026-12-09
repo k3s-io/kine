@@ -65,7 +65,7 @@ func (l *LimitedServer) RangeStream(r *etcdserverpb.RangeRequest, rs etcdserverp
 		currentRev = lr.CurrentRevision
 		batchSize := initialBatchSize
 		for kv := range lr.KVc {
-			if len(kvs) == batchSize {
+			if len(kvs) == batchSize && count < r.Limit {
 				resp := &etcdserverpb.RangeResponse{Kvs: toKVs(kvs...)}
 				batchSize = adjustBatchSize(batchSize, proto.Size(resp), embed.DefaultMaxRequestBytes)
 				kvs = kvs[:0]
