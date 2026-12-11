@@ -8,4 +8,4 @@ if [[ $LABEL =~ ^cockroachdb-v([0-9]+)\.([0-9]+)(\.|$) ]] &&
 fi
 
 endpoint=$(cat "$TEST_DIR/kine/1/metadata/url")
-exec etcdctl --endpoints="$endpoint" endpoint status
+exec ./bin/db-size "$endpoint"

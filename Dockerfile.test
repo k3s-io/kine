@@ -4,7 +4,7 @@ ARG ARCH=amd64
 ARG CGO_ENABLED=1
 
 RUN apk -U add bash coreutils git gcc musl-dev vim less curl wget ca-certificates
-RUN apk -U add docker-cli etcd-ctl file findutils py3-pip && \
+RUN apk -U add docker-cli file findutils py3-pip && \
     pip install --break-system-packages kubernetes==v35.0.0 termplotlib==v0.3.4
 
 ENV KINE_SOURCE=/go/src/github.com/k3s-io/kine/
@@ -14,6 +14,7 @@ WORKDIR ${KINE_SOURCE}
 COPY . ${KINE_SOURCE}
 
 FROM golang AS apiserver-tests
+RUN go build -buildvcs=false -o bin/db-size ./hack/db-size
 RUN bash -c "export CGO_ENABLED=${CGO_ENABLED}; source ./scripts/test-helpers; build-apiserver-tests"
 
 FROM golang
