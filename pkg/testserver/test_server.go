@@ -81,6 +81,7 @@ func RunEtcd(kt k8stestserver.T, tweakConfig ...func(cfg *embed.Config)) *kubern
 	config.NotifyInterval = cfg.WatchProgressNotifyInterval
 	config.CompactInterval = 0
 	config.CompactMinRetain = 0
+	config.DisableHealthKey = true
 
 	// use a unique database for each test
 	dsn, err := setDatabasePath(config.Endpoint, cfg.Dir)

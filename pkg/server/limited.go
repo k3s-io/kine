@@ -24,8 +24,8 @@ func (l *LimitedServer) Txn(ctx context.Context, txn *etcdserverpb.TxnRequest) (
 	if put := isCreate(txn); put != nil {
 		return l.create(ctx, put)
 	}
-	if rev, key, prevKV, getOnFailure, ok := isDelete(txn); ok {
-		return l.delete(ctx, key, rev, prevKV, getOnFailure)
+	if rev, keys, prevKV, getOnFailure, ok := isDelete(txn); ok {
+		return l.delete(ctx, keys, rev, prevKV, getOnFailure)
 	}
 	if rev, key, value, lease, getOnFailure, ok := isUpdate(txn); ok {
 		return l.update(ctx, rev, key, value, lease, getOnFailure)

@@ -11,7 +11,7 @@ import (
 	"github.com/k3s-io/kine/pkg/server"
 	"github.com/k3s-io/kine/pkg/ttl"
 	"github.com/sirupsen/logrus"
-	"github.com/tidwall/btree"
+	"github.com/tidwall/btree/v2"
 )
 
 //revive:disable:unhandled-error
@@ -61,7 +61,7 @@ func setupBackend(t *testing.T) (*Memory, context.Context) {
 	logrus.SetLevel(logrus.TraceLevel)
 	logrus.SetOutput(t.Output())
 	b := &Memory{
-		keys:     btree.NewMap[string, []*entry](0),
+		keys:     &btree.Map[string, []*entry]{},
 		notifyCh: make(chan struct{}),
 		ctx:      t.Context(),
 	}
@@ -376,11 +376,11 @@ func TestCompactTrimsHistory(t *testing.T) {
 	if got := len(b.log); got != 1 {
 		t.Fatalf("log length after compact: got %d, want 1", got)
 	}
-	histA, _ := b.keys.Get("/test/a")
+	histA := b.keys.Get("/test/a")
 	if got := len(histA); got != 1 {
 		t.Fatalf("/test/a history after compact: got %d, want 1", got)
 	}
-	histB, _ := b.keys.Get("/test/b")
+	histB := b.keys.Get("/test/b")
 	if got := len(histB); got != 1 {
 		t.Fatalf("/test/b history after compact: got %d, want 1", got)
 	}
@@ -413,11 +413,11 @@ func TestCompactDropsTombstones(t *testing.T) {
 
 	// /test/a's tombstone at rev 3 is at-or-below the compact boundary,
 	// so the entire history should be removed.
-	if _, ok := b.keys.Get("/test/a"); !ok {
+	if !b.keys.Contains("/test/a") {
 		t.Fatal("expected /test/a to be retained after compacting tombstone")
 	}
 	// /test/b's floor is its create at rev 2, kept in m.keys.
-	histB, ok := b.keys.Get("/test/b")
+	histB, ok := b.keys.Lookup("/test/b")
 	if !ok || len(histB) != 1 {
 		t.Fatalf("/test/b history after compact: got %v, want 1 entry", histB)
 	}

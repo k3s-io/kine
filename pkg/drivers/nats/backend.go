@@ -64,6 +64,7 @@ type Backend struct {
 	l                *logrus.Logger
 	compactInterval  time.Duration
 	compactMinRetain int64
+	disableHealthKey bool
 	broadcaster      broadcaster.Broadcaster
 	ctx              context.Context
 }
@@ -111,26 +112,31 @@ func (b *Backend) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to initialize btree: %w", err)
 	}
 
-	b.l.Infof("Creating health key...")
+	if b.disableHealthKey {
+		if err := b.createInitialRev(ctx); err != nil {
+			return err
+		}
+	} else {
+		b.l.Infof("Creating health key...")
 
-	rev, err := b.Create(ctx, server.HealthKey, []byte(server.HealthVal), 0)
-	if err != nil && err != server.ErrKeyExists {
-		b.l.Errorf("failed to create health key: %v", err)
-		return err
-	}
+		rev, err := b.Create(ctx, server.HealthKey, []byte(server.HealthVal), 0)
+		if err != nil && err != server.ErrKeyExists {
+			b.l.Errorf("failed to create health key: %v", err)
+			return err
+		}
 
-	// update health to create rev=2 for consistency with other backends
-	_, _, _, err = b.Update(ctx, server.HealthKey, []byte(server.HealthVal), rev, 0)
-	if err != nil {
-		return err
+		// update health to create rev=2 for consistency with other backends
+		_, _, _, err = b.Update(ctx, server.HealthKey, []byte(server.HealthVal), rev, 0)
+		if err != nil {
+			return err
+		}
 	}
 
 	if b.compactInterval > 0 {
-		go b.compactor()
-	} else {
-		b.l.Infof("Automatic compaction disabled (interval: %v)", b.compactInterval)
+		return errors.New("automatic compaction is not supported")
 	}
 
+	b.l.Infof("Automatic compaction disabled (interval: %v)", b.compactInterval)
 	go b.compactWatcher()
 
 	return nil
@@ -297,15 +303,6 @@ func (b *Backend) Delete(ctx context.Context, key string, revision int64) (int64
 		return rev, pnd.KV, false, nil
 	}
 
-	err = b.kv.Delete(ctx, key, jetstream.LastRevision(drev))
-	if err != nil {
-		if jsWrongLastSeqErr.Is(err) {
-			b.l.Debugf("delete conflict: key=%s, rev=%d, err=%s", key, drev, err)
-			return b.kv.BucketRevision(), nil, false, nil
-		}
-		return rev, pnd.KV, false, nil
-	}
-
 	return int64(drev), pnd.KV, true, nil
 }
 
@@ -407,7 +404,6 @@ func (b *Backend) List(ctx context.Context, key, end string, limit, revision int
 		if err != nil {
 			return currentRev, nil, err
 		}
-
 		kvs = append(kvs, nd.KV)
 	}
 
@@ -655,80 +651,17 @@ func (b *Backend) after(ctx context.Context, revision int64) (server.EventBatch,
 	}
 }
 
-// Compact is a no-op / not implemented. Revision history is managed by the jetstream bucket.
+// Compact is a no-op / not implemented. Revision history is managed by the jetstream bucket;
+// the compact revision is just whatever the apiserver stores under compact_rev_key,
+// as observed by compactWatcher.
 func (b *Backend) Compact(ctx context.Context, revision int64) (int64, error) {
 	b.l.Debugf("compact: compacting to revision: %d", revision)
+	compactRev := b.kv.compactRev.Load()
 	currRev := b.kv.BucketRevision()
-
-	k, err := b.kv.getRevision(ctx, compactRevAPI, 0)
-	if err != nil {
-		if errors.Is(err, jetstream.ErrKeyNotFound) {
-			v := server.EncodeVersion(1, []byte(strconv.FormatInt(0, 10)))
-			if _, err := b.Create(ctx, compactRevAPI, v, 0); err != nil {
-				return b.kv.BucketRevision(), err
-			}
-			k, err = b.kv.getRevision(ctx, compactRevAPI, 0)
-			if err != nil {
-				return b.kv.BucketRevision(), err
-			}
-		} else {
-			return b.kv.BucketRevision(), err
-		}
+	if revision < compactRev {
+		return 0, server.ErrCompacted
 	}
-
-	_, nd, err := b.get(ctx, compactRevAPI, int64(k.Revision()), false, true)
-	if err != nil {
-		return b.kv.BucketRevision(), err
-	}
-
-	compactVers, compactRev := decodeCompactValue(nd.KV.Value)
-
-	// Calculate target compact revision: currentRev - minRetain
-	targetCompactRev := currRev - b.compactMinRetain
-
-	if revision > 1 {
-		targetCompactRev = revision
-	}
-
-	if targetCompactRev < 0 {
-		targetCompactRev = 0
-	}
-
-	// Don't just compact after a compact
-	if targetCompactRev > compactRev+1 {
-		compactValue := server.EncodeVersion(compactVers+1, []byte(strconv.FormatInt(targetCompactRev, 10)))
-
-		_, _, _, err := b.Update(ctx, compactRevAPI, compactValue, int64(nd.KV.ModRevision), 0)
-		if err != nil {
-			return currRev, err
-		}
-	}
-
 	return currRev, nil
-}
-
-// compactor runs periodic automatic compaction in the background.
-// This advances the compact revision point,
-// causing queries for old revisions to return ErrCompacted.
-// Required for passing conformance testing.
-func (b *Backend) compactor() {
-	t := time.NewTicker(b.compactInterval)
-	defer t.Stop()
-
-	b.l.Infof("Starting automatic compaction (interval: %v, minimum retention: %d)", b.compactInterval, b.compactMinRetain)
-
-	for {
-		select {
-		case <-b.ctx.Done():
-			b.l.Infof("Stopping automatic compaction")
-			return
-		case <-t.C:
-			_, err := b.Compact(b.ctx, b.kv.BucketRevision())
-			if err != nil {
-				b.l.Errorf("Automatic compaction failed: %v", err)
-			}
-		}
-	}
 }
 
 func (b *Backend) compactWatcher() {
@@ -780,4 +713,32 @@ func decodeCompactValue(value []byte) (int64, int64) {
 	vers, revB := server.DecodeVersion(value)
 	rev, _ := strconv.ParseInt(string(revB), 10, 64)
 	return vers, rev
+}
+
+func (b *Backend) createInitialRev(ctx context.Context) error {
+	key := "\x00"
+	nd := natsData{
+		Delete:       true,
+		Create:       true,
+		PrevRevision: 0,
+		KV: &server.KeyValue{
+			Key:            key,
+			CreateRevision: 0,
+			ModRevision:    0,
+		},
+	}
+
+	data, err := nd.Encode()
+	if err != nil {
+		return err
+	}
+
+	if _, err := b.kv.Create(ctx, key, data); err != nil {
+		if jsWrongLastSeqErr.Is(err) {
+			b.l.Debugf("create conflict: key=%s, rev=0, err=%s", key, err)
+			return server.ErrKeyExists
+		}
+		return err
+	}
+	return nil
 }

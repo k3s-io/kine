@@ -45,18 +45,18 @@ var (
 // New return an implementation of server.Backend using NATS + JetStream.
 // See the `examples/nats.md` file for examples of connection strings.
 func New(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (bool, server.Backend, error) {
-	backend, err := newBackend(ctx, wg, cfg.Endpoint, cfg.BackendTLSConfig, cfg.CompactInterval, cfg.CompactMinRetain, false)
+	backend, err := newBackend(ctx, wg, cfg.Endpoint, cfg.BackendTLSConfig, cfg.CompactInterval, cfg.CompactMinRetain, cfg.DisableHealthKey, false)
 	return true, backend, err
 }
 
 // NewLegacy return an implementation of server.Backend using NATS + JetStream
 // with legacy jetstream:// behavior, ignoring the embedded server.
 func NewLegacy(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (bool, server.Backend, error) {
-	backend, err := newBackend(ctx, wg, cfg.DataSourceName, cfg.BackendTLSConfig, cfg.CompactInterval, cfg.CompactMinRetain, true)
+	backend, err := newBackend(ctx, wg, cfg.DataSourceName, cfg.BackendTLSConfig, cfg.CompactInterval, cfg.CompactMinRetain, cfg.DisableHealthKey, true)
 	return true, backend, err
 }
 
-func newBackend(ctx context.Context, wg *sync.WaitGroup, connection string, tlsInfo tls.Config, compactInterval time.Duration, compactMinRetain int64, legacy bool) (server.Backend, error) {
+func newBackend(ctx context.Context, wg *sync.WaitGroup, connection string, tlsInfo tls.Config, compactInterval time.Duration, compactMinRetain int64, disableHealthKey, legacy bool) (server.Backend, error) {
 	config, err := parseConnection(connection, tlsInfo)
 	if err != nil {
 		return nil, err
@@ -213,6 +213,7 @@ func newBackend(ctx context.Context, wg *sync.WaitGroup, connection string, tlsI
 		l:                l,
 		compactInterval:  compactInterval,
 		compactMinRetain: compactMinRetain,
+		disableHealthKey: disableHealthKey,
 	}
 
 	kv := NewKeyValue(name, wg, bucket, js, int(config.revHistory), b.Delete)
