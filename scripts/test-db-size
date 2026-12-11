@@ -1,0 +1,11 @@
+#!/bin/bash
+set -eu
+
+if [[ $LABEL =~ ^cockroachdb-v([0-9]+)\.([0-9]+)(\.|$) ]] &&
+    (( BASH_REMATCH[1] < 26 || (BASH_REMATCH[1] == 26 && BASH_REMATCH[2] < 3) )); then
+    echo "Skipping size check for $LABEL: pg_total_relation_size requires CockroachDB 26.3 or later"
+    exit 0
+fi
+
+endpoint=$(cat "$TEST_DIR/kine/1/metadata/url")
+exec ./bin/db-size "$endpoint"

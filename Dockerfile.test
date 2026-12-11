@@ -14,6 +14,7 @@ WORKDIR ${KINE_SOURCE}
 COPY . ${KINE_SOURCE}
 
 FROM golang AS apiserver-tests
+RUN go build -buildvcs=false -o bin/db-size ./hack/db-size
 RUN bash -c "export CGO_ENABLED=${CGO_ENABLED}; source ./scripts/test-helpers; build-apiserver-tests"
 
 FROM golang
