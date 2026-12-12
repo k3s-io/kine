@@ -28,7 +28,7 @@ start-test() {
 export -f start-test
 
 VERSION_LIST="\
-    cockroachdb v26.2
+    cockroachdb v26.4
     cockroachdb v25.4
     cockroachdb v24.3"
 
