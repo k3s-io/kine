@@ -107,7 +107,7 @@ func TestBackend_Create(t *testing.T) {
 
 	time.Sleep(time.Second * 2)
 
-	// An expiry delete writes one tombstone.
+	// An expiry delete writes one DEL marker.
 	currRev, err := b.CurrentRevision(ctx)
 	noErr(t, err)
 	expEqual(t, baseRev+5, currRev)
@@ -330,7 +330,7 @@ func TestBackend_StaleBtree(t *testing.T) {
 
 	// stale shares the bucket but never starts a btree watcher and is updated directly
 	stale := &Backend{l: b.l, kv: NewKeyValue("stale", wg, b.kv.nkv, b.kv.js, 10, nil)}
-	stale.kv.lastSeq.Store(math.MaxUint64)
+	stale.kv.lastSeq.Store(math.MaxInt64)
 
 	rev, err := b.Create(ctx, "/a", []byte("b"), 0)
 	noErr(t, err)

@@ -238,7 +238,7 @@ func (b *Backend) Delete(ctx context.Context, key string, revision int64) (int64
 		return rev, pnd.KV, false, nil
 	}
 	if err != nil {
-		return rev, pnd.KV, false, err
+		return b.kv.BucketRevision(), nil, false, err
 	}
 
 	return int64(drev), pnd.KV, true, nil
@@ -452,6 +452,11 @@ func (b *Backend) startWatch() (chan server.EventBatch, error) {
 
 		// Loop to re-establish the watch if it fails.
 		var w KeyWatcher
+		defer func() {
+			if w != nil {
+				w.Stop()
+			}
+		}()
 	outer:
 		for {
 			var err error
@@ -465,7 +470,6 @@ func (b *Backend) startWatch() (chan server.EventBatch, error) {
 			b.l.Warnf("watch init: err=%s", err)
 			time.Sleep(time.Second)
 		}
-		defer w.Stop()
 
 		for {
 			select {
@@ -493,6 +497,11 @@ func (b *Backend) startWatch() (chan server.EventBatch, error) {
 				// Resume after the last entry if the watch is re-established, so
 				// watchers are not sent events they already have.
 				rev = int64(e.Revision()) + 1
+
+				// In case of consumer lag, ensure btree is caught up
+				if err := b.kv.waitForSequence(b.ctx, e.Revision()-1, waitForSeqTimeout); err != nil {
+					b.l.Warnf("watch: btree watcher lag: seq=%d, err=%v", e.Revision()-1, err)
+				}
 
 				if event := b.event(e, b.kv.compactRev.Load()); event != nil {
 					events <- server.EventBatch{CurrentRev: event.KV.ModRevision, Events: []*server.Event{event}}

@@ -801,7 +801,6 @@ func (e *KeyValue) getRevisionOp(key string, revision int64, allowDeleted bool) 
 // getSeqOp returns the latest sequence operation for the given key and global revision
 func getSeqOp(val []*seqOp, revision int64, allowDeleted bool) *seqOp {
 	for _, op := range slices.Backward(val) {
-
 		if revision <= 0 || op.seq <= uint64(revision) {
 			if op.op != jetstream.KeyValuePut && !allowDeleted {
 				return nil
