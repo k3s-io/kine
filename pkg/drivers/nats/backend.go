@@ -218,7 +218,7 @@ func (b *Backend) Create(ctx context.Context, key string, value []byte, lease in
 	if pnd != nil {
 		seq, err = b.kv.Update(ctx, key, data, uint64(rev))
 		if err != nil {
-			if jsWrongLastSeqErr.Is(err) {
+			if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 				b.l.Debugf("update conflict: key=%s, rev=%d, err=%s (bad last sequence)", key, rev, err)
 				return b.kv.BucketRevision(), server.ErrKeyExists
 			}
@@ -227,7 +227,7 @@ func (b *Backend) Create(ctx context.Context, key string, value []byte, lease in
 	} else {
 		seq, err = b.kv.Create(ctx, key, data)
 		if err != nil {
-			if jsWrongLastSeqErr.Is(err) {
+			if errors.Is(err, jetstream.ErrKeyExists) {
 				b.l.Debugf("create conflict: key=%s, rev=0, err=%s", key, err)
 				return b.kv.BucketRevision(), server.ErrKeyExists
 			}
@@ -278,7 +278,7 @@ func (b *Backend) Delete(ctx context.Context, key string, revision int64) (int64
 	// Update with a tombstone.
 	drev, err := b.kv.Update(ctx, key, data, uint64(rev))
 	if err != nil {
-		if jsWrongLastSeqErr.Is(err) {
+		if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 			b.l.Debugf("delete conflict: key=%s, rev=%d, err=%s", key, rev, err)
 
 			rev, pnd, err = b.get(ctx, key, 0, false, true)
@@ -299,7 +299,7 @@ func (b *Backend) Delete(ctx context.Context, key string, revision int64) (int64
 
 	err = b.kv.Delete(ctx, key, jetstream.LastRevision(drev))
 	if err != nil {
-		if jsWrongLastSeqErr.Is(err) {
+		if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 			b.l.Debugf("delete conflict: key=%s, rev=%d, err=%s", key, drev, err)
 			return b.kv.BucketRevision(), nil, false, nil
 		}
@@ -355,7 +355,7 @@ func (b *Backend) Update(ctx context.Context, key string, value []byte, revision
 	seq, err := b.kv.Update(ctx, key, data, uint64(revision))
 	if err != nil {
 		// This may occur if a concurrent writer created the key.
-		if jsWrongLastSeqErr.Is(err) {
+		if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 			b.l.Debugf("update conflict: key=%s, rev=%d, err=%s", key, revision, err)
 
 			rev, pnd, err := b.get(ctx, key, 0, false, true)
