@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/k3s-io/kine/pkg/broadcaster"
+	"github.com/k3s-io/kine/pkg/drivers"
 	kserver "github.com/k3s-io/kine/pkg/server"
 	"github.com/k3s-io/kine/pkg/ttl"
 	"github.com/sirupsen/logrus"
@@ -18,6 +19,7 @@ import (
 // backend implements kine's server.Backend using a *t4.Node.
 type backend struct {
 	node        *t4.Node
+	cfg         *drivers.Config
 	broadcaster broadcaster.Broadcaster
 	ctx         context.Context
 }
@@ -38,9 +40,16 @@ func (b *backend) Start(ctx context.Context) error {
 	)
 	deadline := time.Now().Add(retryTimeout)
 	for {
-		_, err := b.node.Create(ctx, kserver.HealthKey, []byte(kserver.HealthVal), 0)
-		if err == nil || errors.Is(err, t4.ErrKeyExists) {
-			if err = b.refreshHealthKey(ctx); err == nil {
+		var err error
+		if b.cfg.DisableHealthKey {
+			_, err = b.node.LinearizableGet(ctx, kserver.HealthKey)
+			if err == nil {
+				go ttl.Run(ctx, b)
+				return nil
+			}
+		} else {
+			_, err = b.node.Create(ctx, kserver.HealthKey, []byte(kserver.HealthVal), 0)
+			if err == nil || errors.Is(err, t4.ErrKeyExists) {
 				go ttl.Run(ctx, b)
 				return nil
 			}
@@ -58,18 +67,6 @@ func (b *backend) Start(ctx context.Context) error {
 		case <-time.After(retryInterval):
 		}
 	}
-}
-
-func (b *backend) refreshHealthKey(ctx context.Context) error {
-	kv, err := b.node.LinearizableGet(ctx, kserver.HealthKey)
-	if err != nil {
-		return err
-	}
-	if kv == nil {
-		return errors.New("health key disappeared")
-	}
-	_, _, _, err = b.node.Update(ctx, kserver.HealthKey, []byte(kserver.HealthVal), kv.Revision, 0)
-	return err
 }
 
 func (b *backend) CurrentRevision(_ context.Context) (int64, error) {

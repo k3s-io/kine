@@ -23,6 +23,7 @@ type Config struct {
 	CompactIsolation      sql.IsolationLevel // Defaults to sql.LevelSerializable.
 	CompactMinRetain      int64
 	CompactBatchSize      int64
+	DisableHealthKey      bool
 	PollBatchSize         int64
 	PeerConfig            PeerConfig
 	S3Config              S3Config

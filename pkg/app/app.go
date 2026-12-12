@@ -63,7 +63,6 @@ func New() *cli.App {
 			Name:        "skip-verify",
 			Usage:       "Whether the TLS client should verify the server certificate.",
 			Destination: &config.BackendTLSConfig.SkipVerify,
-			Value:       false,
 			EnvVars:     []string{"KINE_SKIP_VERIFY"},
 		},
 		&cli.StringFlag{
@@ -157,7 +156,6 @@ func New() *cli.App {
 			Name:        "metrics-ignore-tls-config",
 			Usage:       "Ignore TLS config for metrics server. Default is false.",
 			Destination: &metricsIgnoreTLSConfig,
-			Value:       false,
 			EnvVars:     []string{"KINE_METRICS_IGNORE_TLS_CONFIG"},
 		},
 		&cli.DurationFlag{
@@ -286,6 +284,13 @@ func New() *cli.App {
 			Name:    "debug",
 			Usage:   "Enable debug logging to stdout.",
 			EnvVars: []string{"KINE_DEBUG"},
+		},
+		&cli.BoolFlag{
+			Name:        "disable-health-key",
+			Usage:       "Do not automatically create the health-check key if it does not exist.",
+			Destination: &config.DisableHealthKey,
+			Hidden:      true,
+			EnvVars:     []string{"KINE_DISABLE_HEALTH_KEY"},
 		},
 	}
 	app.Action = run

@@ -109,20 +109,20 @@ func TestBackend_Create(t *testing.T) {
 	// PUT tombstone, then DEL key
 	currRev, err := b.CurrentRevision(ctx)
 	noErr(t, err)
-	expEqual(t, baseRev+6, currRev)
+	expEqual(t, baseRev+5, currRev)
 
 	srev, count, err = b.Count(ctx, prefix("/"), prefix("0"), 0)
 	noErr(t, err)
-	expEqual(t, baseRev+6, srev)
+	expEqual(t, baseRev+5, srev)
 	expEqual(t, 3, count)
 
 	rev, err = b.Create(ctx, prefix("/b"), nil, 0)
 	noErr(t, err)
-	expEqual(t, baseRev+7, rev)
+	expEqual(t, baseRev+6, rev)
 
 	srev, count, err = b.Count(ctx, prefix("/"), prefix("0"), 0)
 	noErr(t, err)
-	expEqual(t, baseRev+7, srev)
+	expEqual(t, baseRev+6, srev)
 	expEqual(t, 4, count)
 }
 
@@ -180,7 +180,7 @@ func TestBackend_Get(t *testing.T) {
 	// Create it again and update it.
 	rev, err := b.Create(ctx, prefix("/a"), []byte("c"), 0)
 	noErr(t, err)
-	expEqual(t, baseRev+4, rev)
+	expEqual(t, baseRev+3, rev)
 
 	_, _, _, err = b.Update(ctx, prefix("/a"), []byte("d"), rev, 0)
 	noErr(t, err)
@@ -188,7 +188,7 @@ func TestBackend_Get(t *testing.T) {
 	// Get at prior version.
 	rev, ent, err = b.Get(ctx, prefix("/a"), rev, false)
 	noErr(t, err)
-	expEqual(t, baseRev+5, rev) // Should be the latest revision
+	expEqual(t, baseRev+4, rev) // Should be the latest revision
 	expEqual(t, prefix("/a"), ent.Key)
 	expEqual(t, "c", string(ent.Value))
 	expEqual(t, 0, ent.Lease)
@@ -197,7 +197,7 @@ func TestBackend_Get(t *testing.T) {
 
 	rev, ent, err = b.Get(ctx, prefix("/a"), 0, false)
 	noErr(t, err)
-	expEqual(t, baseRev+5, rev) // Should be the latest revision
+	expEqual(t, baseRev+4, rev) // Should be the latest revision
 	expEqual(t, "d", string(ent.Value))
 }
 
@@ -301,18 +301,18 @@ func TestBackend_Delete(t *testing.T) {
 	// Create again.
 	rev, err = b.Create(ctx, prefix("/a"), []byte("b"), 0)
 	noErr(t, err)
-	expEqual(t, baseRev+4, rev)
+	expEqual(t, baseRev+3, rev)
 
 	// Fail to delete since the revision is not the same.
 	rev, _, ok, err = b.Delete(ctx, prefix("/a"), baseRev+1)
 	noErr(t, err)
-	expEqual(t, baseRev+4, rev)
+	expEqual(t, baseRev+3, rev)
 	expEqual(t, false, ok)
 
 	// No revision, will delete the latest.
 	rev, _, ok, err = b.Delete(ctx, prefix("/a"), 0)
 	noErr(t, err)
-	expEqual(t, baseRev+5, rev)
+	expEqual(t, baseRev+4, rev)
 	expEqual(t, true, ok)
 }
 

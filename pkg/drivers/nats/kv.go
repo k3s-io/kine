@@ -14,7 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sirupsen/logrus"
-	"github.com/tidwall/btree"
+	"github.com/tidwall/btree/v2"
 )
 
 var errStopKeyValue = errors.New("stopping key value")
@@ -145,7 +145,7 @@ func NewKeyValue(name string, wg *sync.WaitGroup, bucket jetstream.KeyValue, js 
 		js:         js,
 		kc:         &keyCodec{},
 		vc:         &valueCodec{},
-		bt:         btree.NewMap[string, []*seqOp](0),
+		bt:         &btree.Map[string, []*seqOp]{},
 		ew:         NewExpireWatcher(deleteFn),
 		seqCond:    sync.NewCond(&sync.Mutex{}),
 		readyCh:    make(chan struct{}),
@@ -246,9 +246,29 @@ func (e *KeyValue) Create(ctx context.Context, key string, value []byte) (uint64
 		return 0, err
 	}
 
-	rev, err := e.nkv.Create(ctx, ek, buf.Bytes())
-	if err != nil {
-		return rev, err
+	ent, err := e.nkv.Get(ctx, ek)
+	if err != nil && !errors.Is(err, jetstream.ErrKeyNotFound) {
+		return 0, err
+	}
+
+	var rev uint64
+	if ent != nil {
+		var nd natsData
+		if err := nd.Decode(&entry{kc: e.kc, vc: e.vc, entry: ent}); err != nil {
+			return 0, err
+		}
+		if !nd.Delete {
+			return 0, jetstream.ErrKeyExists
+		}
+		rev, err = e.nkv.Update(ctx, ek, buf.Bytes(), ent.Revision())
+		if err != nil {
+			return rev, err
+		}
+	} else {
+		rev, err = e.nkv.Create(ctx, ek, buf.Bytes())
+		if err != nil {
+			return rev, err
+		}
 	}
 
 	// Wait for btree watcher to process this sequence for read-after-write consistency
@@ -285,37 +305,6 @@ func (e *KeyValue) Update(ctx context.Context, key string, value []byte, last ui
 	}
 
 	return rev, nil
-}
-
-func (e *KeyValue) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
-	ek, err := e.kc.Encode(key)
-	if err != nil {
-		return err
-	}
-
-	err = e.nkv.Delete(ctx, ek, opts...)
-	if err != nil {
-		return err
-	}
-
-	kvs, err := e.nkv.History(ctx, ek, jetstream.MetaOnly())
-	if err != nil {
-		logrus.Errorf("delete: error getting history for key %s: %v", key, err)
-	}
-
-	if len(kvs) > 0 {
-		last := kvs[len(kvs)-1]
-		if last.Operation() == jetstream.KeyValueDelete {
-			if err := e.waitForSequence(ctx, last.Revision(), waitForSeqTimeout); err != nil {
-				logrus.Warnf("delete: btree watcher lag: key=%s, seq=%d, err=%v", key, last.Revision(), err)
-				// Continue anyway - data is in NATS, btree is lagging
-			}
-		} else {
-			logrus.Warnf("delete: key was not deleted, last operation was key=%s, op=%s, seq=%d", key, last.Operation(), last.Revision())
-		}
-	}
-
-	return nil
 }
 
 type KeyWatcher interface {
@@ -456,25 +445,12 @@ func (e *KeyValue) List(ctx context.Context, key, end string, limit, revision in
 		return nil, err
 	}
 
-	it := e.bt.Iter()
-	if !it.Seek(key) {
-		return nil, nil
-	}
-
 	var matches []*keySeq
 
-	e.btm.RLock()
-	for {
-		k := it.Key()
-		if k == "" {
-			it.Next()
-			continue
-		}
+	for k, v := range e.bt.Clone().Ascend(key) {
 		if !keyString(k).InRange(key, end) {
 			break
 		}
-
-		v := it.Value()
 
 		// Get the latest update for the key.
 		if op := getSeqOp(v, revision, false); op != nil {
@@ -484,12 +460,7 @@ func (e *KeyValue) List(ctx context.Context, key, end string, limit, revision in
 		if limit > 0 && int64(len(matches)) >= limit {
 			break
 		}
-
-		if !it.Next() {
-			break
-		}
 	}
-	e.btm.RUnlock()
 
 	var entries []jetstream.KeyValueEntry
 	for _, m := range matches {
@@ -613,13 +584,9 @@ func (e *KeyValue) getRevision(ctx context.Context, key string, revision int64) 
 
 func (e *KeyValue) checkRevision(key string, revision int64) error {
 	if key != "" {
-		e.btm.RLock()
-		_, ok := e.bt.Get(key)
-		if !ok {
-			e.btm.RUnlock()
+		if !e.bt.Contains(key) {
 			return jetstream.ErrKeyNotFound
 		}
-		e.btm.RUnlock()
 	}
 
 	if revision > 0 {
@@ -682,8 +649,8 @@ func (e *KeyValue) btreeWatcher(ctx context.Context, hsize int) error {
 			key := x.Key()
 
 			var ex time.Time
+			var nd natsData
 			if op == jetstream.KeyValuePut {
-				var nd natsData
 				err = nd.Decode(x)
 				if err != nil {
 					continue
@@ -698,7 +665,7 @@ func (e *KeyValue) btreeWatcher(ctx context.Context, hsize int) error {
 
 			e.btm.Lock()
 
-			val, ok := e.bt.Get(key)
+			val, ok := e.bt.Lookup(key)
 			if !ok {
 				val = make([]*seqOp, 0, hsize)
 			}
@@ -716,6 +683,7 @@ func (e *KeyValue) btreeWatcher(ctx context.Context, hsize int) error {
 
 			e.bt.Set(key, val)
 
+			logrus.Tracef("NATS WATCH key=%s, op=%s, revision=%d, nd=%#v", key, op, seq, nd)
 			e.lastSeq.Store(seq)
 
 			e.btm.Unlock()
@@ -740,47 +708,28 @@ func (e *KeyValue) getListOps(key, end string, revision int64) ([]*keySeq, error
 		return nil, err
 	}
 
-	it := e.bt.Iter()
-	if key != "" {
-		if ok := it.Seek(key); !ok {
-			return nil, nil
-		}
-	}
-
 	var matches []*keySeq
 
-	e.btm.RLock()
-	for {
-		k := it.Key()
+	for k, v := range e.bt.Clone().Ascend(key) {
 		if (end == "" && k != key) || (end != "" && k >= end) {
 			break
 		}
-
-		v := it.Value()
 
 		// Get the latest update for the key.
 		if op := getSeqOp(v, revision, false); op != nil {
 			matches = append(matches, &keySeq{key: k, seq: op.seq})
 		}
-
-		if !it.Next() {
-			break
-		}
 	}
-	e.btm.RUnlock()
 
 	return matches, nil
 }
 
 // getRevisionOp returns the latest btree operation for the requested revision
 func (e *KeyValue) getRevisionOp(key string, revision int64, allowDeleted bool) (*seqOp, error) {
-	e.btm.RLock()
-	val, ok := e.bt.Get(key)
+	val, ok := e.bt.Lookup(key)
 	if !ok {
-		e.btm.RUnlock()
 		return nil, jetstream.ErrKeyNotFound
 	}
-	e.btm.RUnlock()
 
 	op := getSeqOp(val, revision, allowDeleted)
 

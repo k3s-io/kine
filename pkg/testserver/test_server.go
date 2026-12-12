@@ -4,11 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/k3s-io/kine/pkg/app"
@@ -21,13 +21,23 @@ import (
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest"
 	"google.golang.org/grpc"
+	k8stestserver "k8s.io/apiserver/pkg/storage/etcd3/testserver"
 	storagetesting "k8s.io/apiserver/pkg/storage/testing"
 )
 
 // This is a drop-in replacement for the embedded etcd test server at:
 // https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/apiserver/pkg/storage/etcd3/testserver/test_server.go
 
-func NewTestConfig(t testing.TB) *embed.Config {
+// Additional stuff on top of testing.T or ktesting.TContext needed by this package
+type T interface {
+	k8stestserver.T
+
+	Output() io.Writer
+	Context() context.Context
+	Fatalf(format string, args ...any)
+}
+
+func newTestConfig(t T) *embed.Config {
 	cfg := embed.NewConfig()
 
 	cfg.Dir = t.TempDir()
@@ -37,17 +47,25 @@ func NewTestConfig(t testing.TB) *embed.Config {
 	return cfg
 }
 
-func RunEtcd(t testing.TB, cfg *embed.Config) *kubernetes.Client {
-	t.Helper()
+func RunEtcd(kt k8stestserver.T, tweakConfig ...func(cfg *embed.Config)) *kubernetes.Client {
+	kt.Helper()
+
+	t, ok := kt.(T)
+	if !ok {
+		kt.Fatal("Failed convert testserver.T to T")
+	}
+
 	logrus.SetLevel(logrus.TraceLevel)
 	logrus.SetFormatter(&logrus.TextFormatter{
 		FullTimestamp:   true,
 		TimestampFormat: time.RFC3339Nano,
 	})
+
 	logrus.SetOutput(t.Output())
 
-	if cfg == nil {
-		cfg = NewTestConfig(t)
+	cfg := newTestConfig(t)
+	for _, f := range tweakConfig {
+		f(cfg)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -63,6 +81,7 @@ func RunEtcd(t testing.TB, cfg *embed.Config) *kubernetes.Client {
 	config.NotifyInterval = cfg.WatchProgressNotifyInterval
 	config.CompactInterval = 0
 	config.CompactMinRetain = 0
+	config.DisableHealthKey = true
 
 	// use a unique database for each test
 	dsn, err := setDatabasePath(config.Endpoint, cfg.Dir)

@@ -12,7 +12,7 @@ import (
 	"github.com/k3s-io/kine/pkg/server"
 	"github.com/k3s-io/kine/pkg/ttl"
 	"github.com/sirupsen/logrus"
-	"github.com/tidwall/btree"
+	"github.com/tidwall/btree/v2"
 )
 
 func init() {
@@ -22,8 +22,9 @@ func init() {
 func New(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (bool, server.Backend, error) {
 	logrus.Info("using in-memory backend")
 	return false, &Memory{
-		keys:     btree.NewMap[string, []*entry](0),
+		keys:     &btree.Map[string, []*entry]{},
 		notifyCh: make(chan struct{}),
+		cfg:      cfg,
 	}, nil
 }
 
@@ -63,6 +64,7 @@ type Memory struct {
 	polledRevision  int64
 	broadcaster     broadcaster.Broadcaster
 	ctx             context.Context
+	cfg             *drivers.Config
 
 	log  []*entry
 	keys *btree.Map[string, []*entry]
@@ -75,13 +77,12 @@ type Memory struct {
 var _ server.Backend = &Memory{}
 
 func (m *Memory) Start(ctx context.Context) error {
-	// See https://github.com/kubernetes/kubernetes/blob/442a69c3bdf6fe8e525b05887e57d89db1e2f3a5/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L970
-	if _, err := m.Create(ctx, server.HealthKey, []byte(server.HealthVal), 0); err != nil {
-		logrus.Errorf("Failed to create health check key: %v", err)
-	}
-	// update health to create rev=2 for consistency with other backends
-	if _, _, _, err := m.Update(ctx, server.HealthKey, []byte(server.HealthVal), 1, 0); err != nil {
-		logrus.Errorf("Failed to update health check key: %v", err)
+	m.currentRevision.Add(1) // revision 0 is "current", revision 1 is empty store, revision 2 is first write
+	if !m.cfg.DisableHealthKey {
+		// See https://github.com/kubernetes/kubernetes/blob/442a69c3bdf6fe8e525b05887e57d89db1e2f3a5/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L970
+		if _, err := m.Create(ctx, server.HealthKey, []byte(server.HealthVal), 0); err != nil {
+			logrus.Errorf("Failed to create health check key: %v", err)
+		}
 	}
 	m.ctx = ctx
 	go ttl.Run(ctx, m)
@@ -114,7 +115,7 @@ func (m *Memory) nextRevision() int64 {
 // Caller must hold m.mu (write).
 func (m *Memory) appendEntry(e *entry) {
 	m.log = append(m.log, e)
-	hist, _ := m.keys.Get(e.key)
+	hist := m.keys.Get(e.key)
 	if len(hist) > 0 {
 		e.prev = hist[len(hist)-1]
 	}
@@ -147,7 +148,7 @@ func (m *Memory) getNotifyCh() <-chan struct{} {
 // The returned entry may be a tombstone (deleted == true).
 // Caller must hold m.mu (read or write).
 func (m *Memory) latest(key string) *entry {
-	hist, ok := m.keys.Get(key)
+	hist, ok := m.keys.Lookup(key)
 	if !ok || len(hist) == 0 {
 		return nil
 	}
@@ -158,7 +159,7 @@ func (m *Memory) latest(key string) *entry {
 // or nil if no such entry exists.
 // Caller must hold m.mu (read or write).
 func (m *Memory) atRevision(key string, revision int64) *entry {
-	hist, ok := m.keys.Get(key)
+	hist, ok := m.keys.Lookup(key)
 	if !ok {
 		return nil
 	}
@@ -174,16 +175,22 @@ func (m *Memory) atRevision(key string, revision int64) *entry {
 }
 
 // logIndexAfter returns the index of the first log entry with revision > rev.
-// The log is dense and ordered, with m.log[0].revision == m.compactRevision+1,
+// The log is dense and ordered, with m.log[0].revision == 2 before compact,
+// and m.log[0].revision == m.compactRevision after compact.
 // It is not an error to ask for a future revision, but the returned index will not be valid.
 // It is an error to ask for a revision below compactRevision.
 // Caller must hold m.mu (read or write).
 func (m *Memory) logIndexAfter(rev int64) (int, error) {
 	if m.compactRevision != 0 {
 		rev -= m.compactRevision - 1
-	}
-	if rev < 0 {
-		return 0, server.ErrCompacted
+		if rev < 0 {
+			return 0, server.ErrCompacted
+		}
+	} else {
+		rev--
+		if rev < 0 {
+			rev = 0
+		}
 	}
 	return int(rev), nil
 }
@@ -272,9 +279,6 @@ func (m *Memory) Delete(ctx context.Context, key string, revision int64) (int64,
 }
 
 func (m *Memory) List(ctx context.Context, key, end string, limit, revision int64, keysOnly bool) (int64, []*server.KeyValue, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
 	rev := m.currentRevision.Load()
 	if revision > 0 {
 		if revision > rev {
@@ -285,18 +289,8 @@ func (m *Memory) List(ctx context.Context, key, end string, limit, revision int6
 		}
 	}
 
-	iter := m.keys.Iter()
-	if !iter.Seek(key) {
-		return rev, nil, nil
-	}
-
 	var kvs []*server.KeyValue
-	for {
-		k := iter.Key()
-		if k == "" {
-			iter.Next()
-			continue
-		}
+	for k := range m.keys.Clone().Ascend(key) {
 		if !keyString(k).InRange(key, end) {
 			break
 		}
@@ -317,10 +311,6 @@ func (m *Memory) List(ctx context.Context, key, end string, limit, revision int6
 		}
 
 		if limit > 0 && int64(len(kvs)) >= limit {
-			break
-		}
-
-		if !iter.Next() {
 			break
 		}
 	}
@@ -355,17 +345,8 @@ func (m *Memory) ListStream(ctx context.Context, key, end string, limit, revisio
 	go func() {
 		defer close(kvc)
 		defer close(errc)
-		iter := m.keys.Iter()
-		if !iter.Seek(key) {
-			return
-		}
 		var count int64
-		for {
-			k := iter.Key()
-			if k == "" {
-				iter.Next()
-				continue
-			}
+		for k := range m.keys.Clone().Ascend(key) {
 			if !keyString(k).InRange(key, end) {
 				return
 			}
@@ -392,10 +373,6 @@ func (m *Memory) ListStream(ctx context.Context, key, end string, limit, revisio
 			}
 
 			if limit > 0 && count >= limit {
-				return
-			}
-
-			if !iter.Next() {
 				return
 			}
 		}
@@ -554,9 +531,7 @@ func (m *Memory) Compact(ctx context.Context, revision int64) (int64, error) {
 		return 0, server.ErrCompacted
 	}
 
-	var toRemove []string
-
-	m.keys.Scan(func(key string, hist []*entry) bool {
+	m.keys.DeleteFunc(func(key string, hist []*entry) bool {
 		floorIdx := -1
 		for i, e := range hist {
 			if e.revision <= revision {
@@ -576,7 +551,7 @@ func (m *Memory) Compact(ctx context.Context, revision int64) (int64, error) {
 		}
 
 		if len(newHist) == 0 {
-			toRemove = append(toRemove, key)
+			return true
 		} else if len(newHist) != len(hist) {
 			// The new first entry's predecessor is being dropped; clear the
 			// pointer so the dropped entry can be garbage collected.
@@ -586,12 +561,8 @@ func (m *Memory) Compact(ctx context.Context, revision int64) (int64, error) {
 			}
 			m.keys.Set(key, newHist)
 		}
-		return true
+		return false
 	})
-
-	for _, k := range toRemove {
-		m.keys.Delete(k)
-	}
 
 	// Trim the log. Because the log is dense and ordered by revision, the cut
 	// point is just before (revision - oldCompactRevision); everything before that has
