@@ -422,8 +422,13 @@ func (e *KeyValue) Watch(ctx context.Context, key, end string, startRev int64) (
 	errch := make(chan error, 1)
 	ci := con.CachedInfo()
 	cctx, err := con.Consume(handler,
+		// nats.go calls this while holding the consumer's lock.
+		// Restart on pending error.
 		jetstream.ConsumeErrHandler(func(cctx jetstream.ConsumeContext, err error) {
-			errch <- fmt.Errorf("watch: error consuming from %s: %w", ci.Name, err)
+			select {
+			case errch <- fmt.Errorf("watch: error consuming from %s: %w", ci.Name, err):
+			default:
+			}
 		}),
 	)
 	if err != nil {

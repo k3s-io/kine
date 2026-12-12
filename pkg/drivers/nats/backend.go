@@ -490,6 +490,10 @@ func (b *Backend) startWatch() (chan server.EventBatch, error) {
 				goto outer
 
 			case e := <-w.Updates():
+				// Resume after the last entry if the watch is re-established, so
+				// watchers are not sent events they already have.
+				rev = int64(e.Revision()) + 1
+
 				if event := b.event(e, b.kv.compactRev.Load()); event != nil {
 					events <- server.EventBatch{CurrentRev: event.KV.ModRevision, Events: []*server.Event{event}}
 				}

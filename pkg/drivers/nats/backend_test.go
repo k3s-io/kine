@@ -2,6 +2,7 @@ package nats
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -401,6 +402,62 @@ func TestBackend_WatchDelete(t *testing.T) {
 	expEqual(t, true, evs[3].Delete)
 	expEqual(t, "/b", evs[3].KV.Key)
 	expEqual(t, int64(trev), evs[3].KV.ModRevision)
+}
+
+func TestBackend_WatchConsumerReset(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	wg := &sync.WaitGroup{}
+
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	ns, nc, b := setupBackend(ctx, wg, t)
+	defer ns.Shutdown()
+	defer nc.Drain()
+
+	wr := b.Watch(ctx, 0)
+	<-wr.Eventc
+
+	next := func() []string {
+		t.Helper()
+		for {
+			select {
+			case batch := <-wr.Eventc:
+				if len(batch.Events) == 0 {
+					continue
+				}
+				var keys []string
+				for _, e := range batch.Events {
+					keys = append(keys, e.KV.Key)
+				}
+				return keys
+			case <-time.After(10 * time.Second):
+				t.Fatal("timed out waiting for watch event")
+				return nil
+			}
+		}
+	}
+
+	_, err := b.Create(ctx, "/a", []byte("a"), 0)
+	noErr(t, err)
+	expEqual(t, "[/a]", fmt.Sprint(next()))
+
+	// Deleting the consumers makes the ordered consumers report an error and
+	// recreate themselves, as after a server restart or leader change.
+	str, err := b.kv.js.Stream(ctx, "KV_kine")
+	noErr(t, err)
+	names := str.ConsumerNames(ctx)
+	for name := range names.Name() {
+		noErr(t, str.DeleteConsumer(ctx, name))
+	}
+	noErr(t, names.Err())
+	time.Sleep(time.Second)
+
+	_, err = b.Create(ctx, "/b", []byte("b"), 0)
+	noErr(t, err)
+	expEqual(t, "[/b]", fmt.Sprint(next()))
 }
 
 func TestBackend_List(t *testing.T) {
