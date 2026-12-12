@@ -367,10 +367,6 @@ func (e *KeyValue) Watch(ctx context.Context, key, end string, startRev int64) (
 	handler := func(msg jetstream.Msg) {
 		md, _ := msg.Metadata()
 
-		if md.Sequence.Stream < uint64(e.compactRev.Load()) {
-			return
-		}
-
 		skey := strings.TrimPrefix(msg.Subject(), subjectPrefix)
 		if skey != "" {
 			dkey, err := e.kc.Decode(strings.TrimPrefix(skey, "."))
