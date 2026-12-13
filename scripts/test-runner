@@ -14,3 +14,4 @@ start-test $@
 
 ./scripts/test-load
 ./scripts/test-conformance
+./scripts/test-db-size

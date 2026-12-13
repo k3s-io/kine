@@ -16,6 +16,14 @@ start-test() {
           --username=root
           --command=\\conninfo" \
     timeout --foreground 1m bash -c "wait-for-db-connection"
+
+    if [[ $LABEL =~ ^cockroachdb-v([0-9]+)\.([0-9]+) ]] &&
+        (( BASH_REMATCH[1] > 26 || (BASH_REMATCH[1] == 26 && BASH_REMATCH[2] >= 3) )); then
+        export COCKROACH_METADATA_URL="http://$ip:8080/api/v2/table_metadata/updatejob/"
+    else
+        export DB_SIZE_SKIP_REASON="pg_total_relation_size requires CockroachDB 26.3 or later"
+    fi
+
     # https://github.com/k3s-io/kine/issues/44
     # https://www.cockroachlabs.com/docs/stable/cluster-settings#setting-sql-defaults-serial-normalization
     # Also, cockroachdb is slower than most other engines and needs extra time to finish tests
@@ -28,10 +36,10 @@ start-test() {
 export -f start-test
 
 VERSION_LIST="\
-    cockroachdb v26.2
+    cockroachdb v26.4
     cockroachdb v25.4
     cockroachdb v24.3"
 
 while read ENGINE VERSION; do
-    (LABEL=$ENGINE-$VERSION DB_PASSWORD_ENV=POSTGRES_PASSWORD DB_IMAGE=docker.io/$ENGINE/cockroach:latest-$VERSION DB_ARGS="start-single-node --insecure" run-test)
+    LABEL=$ENGINE-$VERSION DB_PASSWORD_ENV=POSTGRES_PASSWORD DB_IMAGE=docker.io/$ENGINE/cockroach:latest-$VERSION DB_ARGS="start-single-node --insecure" run-test </dev/null
 done <<< $VERSION_LIST

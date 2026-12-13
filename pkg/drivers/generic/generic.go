@@ -594,12 +594,15 @@ func (d *Generic) GetSize(ctx context.Context) (int64, error) {
 	if d.GetSizeSQL == nil {
 		return 0, errors.New("driver does not support size reporting")
 	}
-	var size int64
+	var size sql.NullInt64
 	row := d.queryRow(ctx, d.GetSizeSQL)
 	if err := row.Scan(&size); err != nil {
 		return 0, err
 	}
-	return size, nil
+	if !size.Valid {
+		return 0, errors.New("size query returned null; table statistics may not be available yet")
+	}
+	return size.Int64, nil
 }
 
 func (d *Generic) FillRetryDelay(ctx context.Context) {

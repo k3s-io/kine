@@ -134,7 +134,10 @@ func openDialect(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (
 		return nil, err
 	}
 
-	dialect.GetSizeSQL = query.New(`SELECT pg_total_relation_size('kine')`, opts, "GetSize")
+	// CockroachDB added this function in v26.3. Earlier releases return an
+	// undefined-function error. The size is cached and can be NULL for a new table.
+	// In either case, let Status report the size lookup failure.
+	dialect.GetSizeSQL = query.New(`SELECT pg_total_relation_size('kine'::regclass)`, opts, "GetSize")
 	dialect.CompactSQL = query.New(`
 		DELETE FROM kine AS kv
 		USING	(
