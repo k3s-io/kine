@@ -454,7 +454,7 @@ func (b *Backend) startWatch() (chan server.EventBatch, error) {
 		var w KeyWatcher
 		defer func() {
 			if w != nil {
-				w.Stop()
+				_ = w.Stop()
 			}
 		}()
 	outer:
