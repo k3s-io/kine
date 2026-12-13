@@ -2,7 +2,9 @@ package nats
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"math"
 	"os"
 	"sync"
 	"testing"
@@ -105,24 +107,23 @@ func TestBackend_Create(t *testing.T) {
 
 	time.Sleep(time.Second * 2)
 
-	// Delete from expiry should increment steam sequence by 2.
-	// PUT tombstone, then DEL key
+	// An expiry delete writes one DEL marker.
 	currRev, err := b.CurrentRevision(ctx)
 	noErr(t, err)
-	expEqual(t, baseRev+6, currRev)
+	expEqual(t, baseRev+5, currRev)
 
 	srev, count, err = b.Count(ctx, prefix("/"), prefix("0"), 0)
 	noErr(t, err)
-	expEqual(t, baseRev+6, srev)
+	expEqual(t, baseRev+5, srev)
 	expEqual(t, 3, count)
 
 	rev, err = b.Create(ctx, prefix("/b"), nil, 0)
 	noErr(t, err)
-	expEqual(t, baseRev+7, rev)
+	expEqual(t, baseRev+6, rev)
 
 	srev, count, err = b.Count(ctx, prefix("/"), prefix("0"), 0)
 	noErr(t, err)
-	expEqual(t, baseRev+7, srev)
+	expEqual(t, baseRev+6, srev)
 	expEqual(t, 4, count)
 }
 
@@ -180,7 +181,7 @@ func TestBackend_Get(t *testing.T) {
 	// Create it again and update it.
 	rev, err := b.Create(ctx, prefix("/a"), []byte("c"), 0)
 	noErr(t, err)
-	expEqual(t, baseRev+4, rev)
+	expEqual(t, baseRev+3, rev)
 
 	_, _, _, err = b.Update(ctx, prefix("/a"), []byte("d"), rev, 0)
 	noErr(t, err)
@@ -188,7 +189,7 @@ func TestBackend_Get(t *testing.T) {
 	// Get at prior version.
 	rev, ent, err = b.Get(ctx, prefix("/a"), rev, false)
 	noErr(t, err)
-	expEqual(t, baseRev+5, rev) // Should be the latest revision
+	expEqual(t, baseRev+4, rev) // Should be the latest revision
 	expEqual(t, prefix("/a"), ent.Key)
 	expEqual(t, "c", string(ent.Value))
 	expEqual(t, 0, ent.Lease)
@@ -197,7 +198,7 @@ func TestBackend_Get(t *testing.T) {
 
 	rev, ent, err = b.Get(ctx, prefix("/a"), 0, false)
 	noErr(t, err)
-	expEqual(t, baseRev+5, rev) // Should be the latest revision
+	expEqual(t, baseRev+4, rev) // Should be the latest revision
 	expEqual(t, "d", string(ent.Value))
 }
 
@@ -286,8 +287,6 @@ func TestBackend_Delete(t *testing.T) {
 	noErr(t, err)
 	expEqual(t, baseRev+1, rev)
 
-	// Note, deleting first performs an update to tombstone
-	// the key, followed by a KV delete.
 	rev, ent, ok, err := b.Delete(ctx, prefix("/a"), baseRev+1)
 	noErr(t, err)
 	expEqual(t, baseRev+2, rev)
@@ -301,19 +300,164 @@ func TestBackend_Delete(t *testing.T) {
 	// Create again.
 	rev, err = b.Create(ctx, prefix("/a"), []byte("b"), 0)
 	noErr(t, err)
-	expEqual(t, baseRev+4, rev)
+	expEqual(t, baseRev+3, rev)
 
 	// Fail to delete since the revision is not the same.
 	rev, _, ok, err = b.Delete(ctx, prefix("/a"), baseRev+1)
 	noErr(t, err)
-	expEqual(t, baseRev+4, rev)
+	expEqual(t, baseRev+3, rev)
 	expEqual(t, false, ok)
 
 	// No revision, will delete the latest.
 	rev, _, ok, err = b.Delete(ctx, prefix("/a"), 0)
 	noErr(t, err)
-	expEqual(t, baseRev+5, rev)
+	expEqual(t, baseRev+4, rev)
 	expEqual(t, true, ok)
+}
+
+func TestBackend_StaleBtree(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	wg := &sync.WaitGroup{}
+
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	ns, nc, b := setupBackend(ctx, wg, t)
+	defer ns.Shutdown()
+	defer nc.Drain()
+
+	// stale shares the bucket but never starts a btree watcher and is updated directly
+	stale := &Backend{l: b.l, kv: NewKeyValue("stale", wg, b.kv.nkv, b.kv.js, 10, nil)}
+	stale.kv.lastSeq.Store(math.MaxInt64)
+
+	rev, err := b.Create(ctx, "/a", []byte("b"), 0)
+	noErr(t, err)
+
+	// The stale btree does not know the key but it exists in the stream.
+	_, err = stale.Create(ctx, "/a", []byte("c"), 0)
+	expEqualErr(t, kserver.ErrKeyExists, err)
+
+	// The stale btree still holds the live Put, but the key is deleted.
+	stale.kv.bt.Set("/a", []*seqOp{{seq: uint64(rev), op: jetstream.KeyValuePut}})
+	drev, _, ok, err := b.Delete(ctx, "/a", rev)
+	noErr(t, err)
+	expEqual(t, true, ok)
+
+	_, _, ok, err = stale.Delete(ctx, "/a", 0)
+	noErr(t, err)
+	expEqual(t, false, ok)
+
+	rev, err = stale.Create(ctx, "/a", []byte("c"), 0)
+	noErr(t, err)
+	expEqual(t, drev+1, rev)
+}
+
+func TestBackend_WatchDelete(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	wg := &sync.WaitGroup{}
+
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	ns, nc, b := setupBackend(ctx, wg, t)
+	defer ns.Shutdown()
+	defer nc.Drain()
+
+	baseRev, err := b.CurrentRevision(ctx)
+	noErr(t, err)
+
+	rev, err := b.Create(ctx, "/a", []byte("b"), 0)
+	noErr(t, err)
+	drev, _, ok, err := b.Delete(ctx, "/a", rev)
+	noErr(t, err)
+	expEqual(t, true, ok)
+
+	// Older versions deleted with a tombstone followed by a DEL marker.
+	rev, err = b.Create(ctx, "/b", []byte("c"), 0)
+	noErr(t, err)
+	data, err := (&natsData{Delete: true, KV: &kserver.KeyValue{Key: "/b"}}).Encode()
+	noErr(t, err)
+	trev, err := b.kv.Update(ctx, "/b", data, uint64(rev))
+	noErr(t, err)
+	_, err = b.kv.Delete(ctx, "/b", trev)
+	noErr(t, err)
+
+	// The last entry is a DEL marker without an event, so after must stop at
+	// the current revision instead of waiting for another write.
+	actx, acancel := context.WithTimeout(ctx, 5*time.Second)
+	defer acancel()
+	batch, err := b.after(actx, baseRev)
+	noErr(t, err)
+
+	evs := batch.Events
+	expEqual(t, 4, len(evs))
+	expEqual(t, true, evs[1].Delete)
+	expEqual(t, "/a", evs[1].KV.Key)
+	expEqual(t, drev, evs[1].KV.ModRevision)
+	expEqual(t, "b", string(evs[1].PrevKV.Value))
+	expEqual(t, true, evs[3].Delete)
+	expEqual(t, "/b", evs[3].KV.Key)
+	expEqual(t, int64(trev), evs[3].KV.ModRevision)
+}
+
+func TestBackend_WatchConsumerReset(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	wg := &sync.WaitGroup{}
+
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	ns, nc, b := setupBackend(ctx, wg, t)
+	defer ns.Shutdown()
+	defer nc.Drain()
+
+	wr := b.Watch(ctx, 0)
+	<-wr.Eventc
+
+	next := func() []string {
+		t.Helper()
+		for {
+			select {
+			case batch := <-wr.Eventc:
+				if len(batch.Events) == 0 {
+					continue
+				}
+				var keys []string
+				for _, e := range batch.Events {
+					keys = append(keys, e.KV.Key)
+				}
+				return keys
+			case <-time.After(10 * time.Second):
+				t.Fatal("timed out waiting for watch event")
+				return nil
+			}
+		}
+	}
+
+	_, err := b.Create(ctx, "/a", []byte("a"), 0)
+	noErr(t, err)
+	expEqual(t, "[/a]", fmt.Sprint(next()))
+
+	// Deleting the consumers makes the ordered consumers report an error and
+	// recreate themselves, as after a server restart or leader change.
+	str, err := b.kv.js.Stream(ctx, "KV_kine")
+	noErr(t, err)
+	names := str.ConsumerNames(ctx)
+	for name := range names.Name() {
+		noErr(t, str.DeleteConsumer(ctx, name))
+	}
+	noErr(t, names.Err())
+	time.Sleep(time.Second)
+
+	_, err = b.Create(ctx, "/b", []byte("b"), 0)
+	noErr(t, err)
+	expEqual(t, "[/b]", fmt.Sprint(next()))
 }
 
 func TestBackend_List(t *testing.T) {

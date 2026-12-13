@@ -35,11 +35,6 @@ var (
 		Code:      400,
 		ErrorCode: 10005,
 	}
-
-	jsWrongLastSeqErr = &jetstream.APIError{
-		Code:      400,
-		ErrorCode: jetstream.JSErrCodeStreamWrongLastSequence,
-	}
 )
 
 // New return an implementation of server.Backend using NATS + JetStream.

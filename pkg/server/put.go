@@ -29,6 +29,9 @@ func (l *LimitedServer) Put(ctx context.Context, r *etcdserverpb.PutRequest) (*e
 		if err != nil {
 			return nil, err
 		}
+		if kv == nil {
+			return nil, ErrKeyExists
+		}
 		rev, _, _, err = l.backend.Update(ctx, key, r.Value, kv.ModRevision, r.Lease)
 		if !r.PrevKv {
 			kv = nil

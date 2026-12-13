@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,12 @@ import (
 )
 
 var errStopKeyValue = errors.New("stopping key value")
+
+const (
+	kvOperationHeader = "KV-Operation"
+	kvOperationDel    = "DEL"
+	kvOperationPurge  = "PURGE"
+)
 
 type keySeq struct {
 	key string
@@ -248,7 +255,7 @@ func (e *KeyValue) Create(ctx context.Context, key string, value []byte) (uint64
 
 	rev, err := e.nkv.Create(ctx, ek, buf.Bytes())
 	if err != nil {
-		return rev, err
+		return rev, revisionMismatch(err)
 	}
 
 	// Wait for btree watcher to process this sequence for read-after-write consistency
@@ -287,35 +294,39 @@ func (e *KeyValue) Update(ctx context.Context, key string, value []byte, last ui
 	return rev, nil
 }
 
-func (e *KeyValue) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+func (e *KeyValue) Delete(ctx context.Context, key string, last uint64) (uint64, error) {
 	ek, err := e.kc.Encode(key)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
-	err = e.nkv.Delete(ctx, ek, opts...)
+	// nkv.Delete does not return the sequence so we publish the DEL marker ourselves.
+	msg := nats.NewMsg(fmt.Sprintf("$KV.%s.%s", e.nkv.Bucket(), ek))
+	msg.Header.Set(kvOperationHeader, kvOperationDel)
+	ack, err := e.js.PublishMsg(ctx, msg, jetstream.WithExpectLastSequencePerSubject(last))
 	if err != nil {
-		return err
+		return 0, revisionMismatch(err)
 	}
 
-	kvs, err := e.nkv.History(ctx, ek, jetstream.MetaOnly())
-	if err != nil {
-		logrus.Errorf("delete: error getting history for key %s: %v", key, err)
+	// Wait for btree watcher to process this sequence for read-after-write consistency
+	if err := e.waitForSequence(ctx, ack.Sequence, waitForSeqTimeout); err != nil {
+		logrus.Warnf("delete: btree watcher lag: key=%s, seq=%d, err=%v", key, ack.Sequence, err)
 	}
 
-	if len(kvs) > 0 {
-		last := kvs[len(kvs)-1]
-		if last.Operation() == jetstream.KeyValueDelete {
-			if err := e.waitForSequence(ctx, last.Revision(), waitForSeqTimeout); err != nil {
-				logrus.Warnf("delete: btree watcher lag: key=%s, seq=%d, err=%v", key, last.Revision(), err)
-				// Continue anyway - data is in NATS, btree is lagging
-			}
-		} else {
-			logrus.Warnf("delete: key was not deleted, last operation was key=%s, op=%s, seq=%d", key, last.Operation(), last.Revision())
-		}
-	}
+	return ack.Sequence, nil
+}
 
-	return nil
+// revisionMismatch adds jetstream.ErrKeyRevisionMismatch to a wrong last
+// sequence error, as nkv.Update does. nkv.Create and direct publishes return
+// the error without it, and replicated streams use a second error code.
+func revisionMismatch(err error) error {
+	var apiErr *jetstream.APIError
+	if errors.As(err, &apiErr) &&
+		(apiErr.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence ||
+			apiErr.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant) {
+		return fmt.Errorf("%w: %w", err, jetstream.ErrKeyRevisionMismatch)
+	}
+	return err
 }
 
 type KeyWatcher interface {
@@ -356,10 +367,6 @@ func (e *KeyValue) Watch(ctx context.Context, key, end string, startRev int64) (
 	handler := func(msg jetstream.Msg) {
 		md, _ := msg.Metadata()
 
-		if md.Sequence.Stream < uint64(e.compactRev.Load()) {
-			return
-		}
-
 		skey := strings.TrimPrefix(msg.Subject(), subjectPrefix)
 		if skey != "" {
 			dkey, err := e.kc.Decode(strings.TrimPrefix(skey, "."))
@@ -370,10 +377,10 @@ func (e *KeyValue) Watch(ctx context.Context, key, end string, startRev int64) (
 
 		// Default is PUT
 		var op jetstream.KeyValueOp
-		switch msg.Headers().Get("KV-Operation") {
-		case "DEL":
+		switch msg.Headers().Get(kvOperationHeader) {
+		case kvOperationDel:
 			op = jetstream.KeyValueDelete
-		case "PURGE":
+		case kvOperationPurge:
 			op = jetstream.KeyValuePurge
 		}
 		// Not currently used...
@@ -415,8 +422,13 @@ func (e *KeyValue) Watch(ctx context.Context, key, end string, startRev int64) (
 	errch := make(chan error, 1)
 	ci := con.CachedInfo()
 	cctx, err := con.Consume(handler,
+		// nats.go calls this while holding the consumer's lock.
+		// Restart on pending error.
 		jetstream.ConsumeErrHandler(func(cctx jetstream.ConsumeContext, err error) {
-			errch <- fmt.Errorf("watch: error consuming from %s: %w", ci.Name, err)
+			select {
+			case errch <- fmt.Errorf("watch: error consuming from %s: %w", ci.Name, err):
+			default:
+			}
 		}),
 	)
 	if err != nil {
@@ -775,14 +787,9 @@ func (e *KeyValue) getListOps(key, end string, revision int64) ([]*keySeq, error
 // getRevisionOp returns the latest btree operation for the requested revision
 func (e *KeyValue) getRevisionOp(key string, revision int64, allowDeleted bool) (*seqOp, error) {
 	e.btm.RLock()
-	val, ok := e.bt.Get(key)
-	if !ok {
-		e.btm.RUnlock()
-		return nil, jetstream.ErrKeyNotFound
-	}
-	e.btm.RUnlock()
-
+	val, _ := e.bt.Get(key)
 	op := getSeqOp(val, revision, allowDeleted)
+	e.btm.RUnlock()
 
 	if op == nil {
 		return nil, jetstream.ErrKeyNotFound
@@ -793,8 +800,7 @@ func (e *KeyValue) getRevisionOp(key string, revision int64, allowDeleted bool) 
 
 // getSeqOp returns the latest sequence operation for the given key and global revision
 func getSeqOp(val []*seqOp, revision int64, allowDeleted bool) *seqOp {
-	for i := len(val) - 1; i >= 0; i-- {
-		op := val[i]
+	for _, op := range slices.Backward(val) {
 		if revision <= 0 || op.seq <= uint64(revision) {
 			if op.op != jetstream.KeyValuePut && !allowDeleted {
 				return nil

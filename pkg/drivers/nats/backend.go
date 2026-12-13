@@ -69,8 +69,8 @@ type Backend struct {
 }
 
 // get returns the key-value entry for the given key and revision, if specified.
-// This takes into account entries that have been marked as deleted or expired.
-func (b *Backend) get(ctx context.Context, key string, revision int64, allowDeletes, checkRevision bool) (int64, *natsData, error) {
+// A deleted key returns jetstream.ErrKeyNotFound.
+func (b *Backend) get(ctx context.Context, key string, revision int64, checkRevision bool) (int64, *natsData, error) {
 	entry, err := b.kv.GetRevision(ctx, key, revision, checkRevision)
 	if err != nil {
 		return b.kv.BucketRevision(), nil, err
@@ -89,8 +89,8 @@ func (b *Backend) get(ctx context.Context, key string, revision int64, allowDele
 		nd.KV.ModRevision = rev
 	}
 
-	if nd.Delete && !allowDeletes {
-		return b.kv.BucketRevision(), nil, nil
+	if nd.Delete {
+		return b.kv.BucketRevision(), nil, jetstream.ErrKeyNotFound
 	}
 
 	return rev, &nd, nil
@@ -180,33 +180,13 @@ func (b *Backend) Get(ctx context.Context, key string, revision int64, keysOnly 
 
 // Create attempts to create the key-value entry and returns the revision number.
 func (b *Backend) Create(ctx context.Context, key string, value []byte, lease int64) (int64, error) {
-	// Check if key exists already. If the entry exists even if marked as expired or deleted,
-	// the revision will be returned to apply an update.
-	rev, pnd, err := b.get(ctx, key, 0, true, true)
-
-	// If an error other than key not found, return.
-	if err != nil && !errors.Is(err, jetstream.ErrKeyNotFound) {
-		return b.kv.BucketRevision(), err
-	}
-
 	nd := natsData{
-		Delete:       false,
-		Create:       true,
-		PrevRevision: 0,
+		Create: true,
 		KV: &server.KeyValue{
-			Key:            key,
-			CreateRevision: 0,
-			ModRevision:    0,
-			Value:          value,
-			Lease:          lease,
+			Key:   key,
+			Value: value,
+			Lease: lease,
 		},
-	}
-
-	if pnd != nil {
-		if !pnd.Delete {
-			return rev, server.ErrKeyExists
-		}
-		nd.PrevRevision = pnd.KV.ModRevision
 	}
 
 	data, err := nd.Encode()
@@ -214,25 +194,14 @@ func (b *Backend) Create(ctx context.Context, key string, value []byte, lease in
 		return b.kv.BucketRevision(), err
 	}
 
-	var seq uint64
-	if pnd != nil {
-		seq, err = b.kv.Update(ctx, key, data, uint64(rev))
-		if err != nil {
-			if jsWrongLastSeqErr.Is(err) {
-				b.l.Debugf("update conflict: key=%s, rev=%d, err=%s (bad last sequence)", key, rev, err)
-				return b.kv.BucketRevision(), server.ErrKeyExists
-			}
-			return b.kv.BucketRevision(), err
-		}
-	} else {
-		seq, err = b.kv.Create(ctx, key, data)
-		if err != nil {
-			if jsWrongLastSeqErr.Is(err) {
-				b.l.Debugf("create conflict: key=%s, rev=0, err=%s", key, err)
-				return b.kv.BucketRevision(), server.ErrKeyExists
-			}
-			return b.kv.BucketRevision(), err
-		}
+	// nkv.Create writes over a DEL marker. JetStream rejects it if the key is live.
+	seq, err := b.kv.Create(ctx, key, data)
+	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
+		b.l.Debugf("create conflict: key=%s, err=%s", key, err)
+		return b.kv.BucketRevision(), server.ErrKeyExists
+	}
+	if err != nil {
+		return b.kv.BucketRevision(), err
 	}
 
 	if lease > 0 {
@@ -243,67 +212,33 @@ func (b *Backend) Create(ctx context.Context, key string, value []byte, lease in
 }
 
 func (b *Backend) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
-	// Get the key, allow tombstones.
-	rev, pnd, err := b.get(ctx, key, 0, false, true)
-	if err != nil {
-		if errors.Is(err, jetstream.ErrKeyNotFound) {
-			return rev, nil, false, nil
-		}
-		return rev, nil, false, err
-	}
-
-	if pnd == nil {
-		return rev, nil, true, nil
-	}
-
-	if pnd.Delete {
+	rev, pnd, err := b.get(ctx, key, 0, true)
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		return rev, nil, false, nil
+	}
+	if err != nil {
+		return rev, nil, false, err
 	}
 
 	if revision != 0 && pnd.KV.ModRevision != revision {
 		return rev, pnd.KV, false, nil
 	}
 
-	nd := natsData{
-		Delete:       true,
-		PrevRevision: rev,
-		KV:           pnd.KV,
-	}
+	drev, err := b.kv.Delete(ctx, key, uint64(rev))
+	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
+		b.l.Debugf("delete conflict: key=%s, rev=%d, err=%s", key, rev, err)
 
-	data, err := nd.Encode()
-	if err != nil {
-		return rev, nil, false, err
-	}
-
-	// Update with a tombstone.
-	drev, err := b.kv.Update(ctx, key, data, uint64(rev))
-	if err != nil {
-		if jsWrongLastSeqErr.Is(err) {
-			b.l.Debugf("delete conflict: key=%s, rev=%d, err=%s", key, rev, err)
-
-			rev, pnd, err = b.get(ctx, key, 0, false, true)
-
-			if errors.Is(err, jetstream.ErrKeyNotFound) {
-				return rev, nil, false, nil
-			}
-
-			var kv *server.KeyValue
-			if pnd != nil {
-				kv = pnd.KV
-			}
-
-			return rev, kv, false, err
+		rev, pnd, err = b.get(ctx, key, 0, true)
+		if errors.Is(err, jetstream.ErrKeyNotFound) {
+			return rev, nil, false, nil
+		}
+		if err != nil {
+			return rev, nil, false, err
 		}
 		return rev, pnd.KV, false, nil
 	}
-
-	err = b.kv.Delete(ctx, key, jetstream.LastRevision(drev))
 	if err != nil {
-		if jsWrongLastSeqErr.Is(err) {
-			b.l.Debugf("delete conflict: key=%s, rev=%d, err=%s", key, drev, err)
-			return b.kv.BucketRevision(), nil, false, nil
-		}
-		return rev, pnd.KV, false, nil
+		return b.kv.BucketRevision(), nil, false, err
 	}
 
 	return int64(drev), pnd.KV, true, nil
@@ -313,16 +248,12 @@ func (b *Backend) Update(ctx context.Context, key string, value []byte, revision
 	// Response and error flow modeled off of LogStructured Update function
 
 	// Get the latest revision of the key.
-	rev, pnd, err := b.get(ctx, key, 0, false, true)
+	rev, pnd, err := b.get(ctx, key, 0, true)
 	if err != nil {
 		if errors.Is(err, jetstream.ErrKeyNotFound) {
 			return b.kv.BucketRevision(), nil, false, nil
 		}
 		return b.kv.BucketRevision(), nil, false, err
-	}
-
-	if pnd == nil {
-		return b.kv.BucketRevision(), nil, false, nil
 	}
 
 	// Incorrect revision, return the current value.
@@ -355,10 +286,10 @@ func (b *Backend) Update(ctx context.Context, key string, value []byte, revision
 	seq, err := b.kv.Update(ctx, key, data, uint64(revision))
 	if err != nil {
 		// This may occur if a concurrent writer created the key.
-		if jsWrongLastSeqErr.Is(err) {
+		if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 			b.l.Debugf("update conflict: key=%s, rev=%d, err=%s", key, revision, err)
 
-			rev, pnd, err := b.get(ctx, key, 0, false, true)
+			rev, pnd, err := b.get(ctx, key, 0, true)
 
 			if errors.Is(err, jetstream.ErrKeyNotFound) {
 				return b.kv.BucketRevision(), nil, false, nil
@@ -521,6 +452,11 @@ func (b *Backend) startWatch() (chan server.EventBatch, error) {
 
 		// Loop to re-establish the watch if it fails.
 		var w KeyWatcher
+		defer func() {
+			if w != nil {
+				_ = w.Stop()
+			}
+		}()
 	outer:
 		for {
 			var err error
@@ -534,7 +470,6 @@ func (b *Backend) startWatch() (chan server.EventBatch, error) {
 			b.l.Warnf("watch init: err=%s", err)
 			time.Sleep(time.Second)
 		}
-		defer w.Stop()
 
 		for {
 			select {
@@ -559,35 +494,18 @@ func (b *Backend) startWatch() (chan server.EventBatch, error) {
 				goto outer
 
 			case e := <-w.Updates():
-				if e.Operation() != jetstream.KeyValuePut {
-					continue
+				// Resume after the last entry if the watch is re-established, so
+				// watchers are not sent events they already have.
+				rev = int64(e.Revision()) + 1
+
+				// In case of consumer lag, ensure btree is caught up
+				if err := b.kv.waitForSequence(b.ctx, e.Revision()-1, waitForSeqTimeout); err != nil {
+					b.l.Warnf("watch: btree watcher lag: seq=%d, err=%v", e.Revision()-1, err)
 				}
 
-				key := e.Key()
-
-				var nd natsData
-				err := nd.Decode(e)
-				if err != nil {
-					b.l.Debugf("watch decode: err=%s", err)
-					continue
+				if event := b.event(e, b.kv.compactRev.Load()); event != nil {
+					events <- server.EventBatch{CurrentRev: event.KV.ModRevision, Events: []*server.Event{event}}
 				}
-
-				event := &server.Event{
-					Create: nd.Create,
-					Delete: nd.Delete,
-					KV:     nd.KV,
-				}
-
-				// PrevKV should be nil if key revision is below the compact boundary; ref:
-				// https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiserver/pkg/storage/etcd3/event.go#L66-L67
-				if nd.KV.ModRevision-1 >= b.kv.compactRev.Load() {
-					_, pnd, err := b.get(b.ctx, key, nd.KV.ModRevision-1, false, false)
-					if err == nil && pnd != nil {
-						event.PrevKV = pnd.KV
-					}
-				}
-
-				events <- server.EventBatch{CurrentRev: event.KV.ModRevision, Events: []*server.Event{event}}
 			}
 		}
 	}()
@@ -615,35 +533,11 @@ func (b *Backend) after(ctx context.Context, revision int64) (server.EventBatch,
 		select {
 		case e, ok := <-w.Updates():
 			if ok {
-				if e.Operation() != jetstream.KeyValuePut {
-					continue
+				if event := b.event(e, compactRev); event != nil {
+					batch.Events = append(batch.Events, event)
 				}
-
-				key := e.Key()
-
-				var nd natsData
-				err := nd.Decode(e)
-				if err != nil {
-					b.l.Debugf("watch decode: err=%s", err)
-					continue
-				}
-
-				event := &server.Event{
-					Create: nd.Create,
-					Delete: nd.Delete,
-					KV:     nd.KV,
-				}
-
-				// PrevKV should be nil if key revision is below the compact boundary; ref:
-				// https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiserver/pkg/storage/etcd3/event.go#L66-L67
-				if nd.KV.ModRevision-1 >= compactRev {
-					_, pnd, err := b.get(b.ctx, key, nd.KV.ModRevision-1, false, false)
-					if err == nil && pnd != nil {
-						event.PrevKV = pnd.KV
-					}
-				}
-				batch.Events = append(batch.Events, event)
-				if event.KV.ModRevision >= batch.CurrentRev {
+				// Stop at the current revision even when its entry has no event.
+				if int64(e.Revision()) >= batch.CurrentRev {
 					return batch, nil
 				}
 			}
@@ -653,6 +547,40 @@ func (b *Backend) after(ctx context.Context, revision int64) (server.EventBatch,
 			return batch, ctx.Err()
 		}
 	}
+}
+
+// event converts a stream entry to a watch event.
+func (b *Backend) event(e jetstream.KeyValueEntry, compactRev int64) *server.Event {
+	key := e.Key()
+	rev := int64(e.Revision())
+
+	var event *server.Event
+	switch e.Operation() {
+	case jetstream.KeyValuePut:
+		var nd natsData
+		if err := nd.Decode(e); err != nil {
+			b.l.Debugf("watch decode: err=%s", err)
+			return nil
+		}
+		event = &server.Event{Create: nd.Create, Delete: nd.Delete, KV: nd.KV}
+	case jetstream.KeyValueDelete:
+		if op, err := b.kv.getRevisionOp(key, rev-1, true); err == nil && op.op != jetstream.KeyValuePut {
+			return nil
+		}
+		event = &server.Event{Delete: true, KV: &server.KeyValue{Key: key, ModRevision: rev}}
+	default:
+		return nil
+	}
+
+	// PrevKV should be nil if key revision is below the compact boundary; ref:
+	// https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiserver/pkg/storage/etcd3/event.go#L66-L67
+	if rev-1 >= compactRev {
+		if _, pnd, err := b.get(b.ctx, key, rev-1, false); err == nil {
+			event.PrevKV = pnd.KV
+		}
+	}
+
+	return event
 }
 
 // Compact is a no-op / not implemented. Revision history is managed by the jetstream bucket.
@@ -676,7 +604,7 @@ func (b *Backend) Compact(ctx context.Context, revision int64) (int64, error) {
 		}
 	}
 
-	_, nd, err := b.get(ctx, compactRevAPI, int64(k.Revision()), false, true)
+	_, nd, err := b.get(ctx, compactRevAPI, int64(k.Revision()), true)
 	if err != nil {
 		return b.kv.BucketRevision(), err
 	}

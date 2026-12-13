@@ -1,7 +1,6 @@
 #!/bin/bash
 
 start-test() {
-    ### Disabled until NATS is validated to pass tests
     KINE_IMAGE=$IMAGE KINE_ENDPOINT="nats://" run-apiserver-tests
     KINE_IMAGE=$IMAGE KINE_ENDPOINT="nats://" provision-kine
     local kine_url=$(cat $TEST_DIR/kine/*/metadata/url)
