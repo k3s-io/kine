@@ -1,0 +1,31 @@
+#!/bin/bash
+set -euo pipefail
+
+if [[ -n ${DB_SIZE_SKIP_REASON:-} ]]; then
+    echo "Skipping size check for $LABEL: $DB_SIZE_SKIP_REASON"
+    exit 0
+fi
+
+if [[ -n ${COCKROACH_METADATA_URL:-} ]]; then
+    # CockroachDB refreshes the cached table size asynchronously.
+    curl -fsS -X POST "$COCKROACH_METADATA_URL" -w '\n'
+    sleep 10
+fi
+
+server=$(cat "$TEST_DIR/servers/1/metadata/name")
+docker exec "$server" kubectl get --raw /metrics | awk '
+    $1 ~ /^apiserver_storage_size_bytes(\{|$)/ {
+        found = 1
+        print
+        if ($2 + 0 <= 0) {
+            print "Expected a positive database size, got " $2 > "/dev/stderr"
+            exit 1
+        }
+    }
+    END {
+        if (!found) {
+            print "Missing apiserver_storage_size_bytes" > "/dev/stderr"
+            exit 1
+        }
+    }
+'
