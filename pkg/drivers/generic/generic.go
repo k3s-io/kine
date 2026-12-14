@@ -35,9 +35,9 @@ var (
 		WITH
 		ikv AS (%s),
 		ckv AS (SELECT * FROM (%s) AS current_rev, (%s) AS compact_rev),
-		mkv AS (SELECT %s FROM kine INNER JOIN ikv USING (id) WHERE (deleted = 0 OR ?)),
-		fkv AS (SELECT * FROM mkv UNION ALL SELECT %s WHERE NOT EXISTS (SELECT * FROM mkv))
-		SELECT * FROM ckv, fkv ORDER BY name ASC
+		mkv AS (SELECT id FROM kine INNER JOIN ikv USING (id) WHERE (deleted = 0 OR ?)),
+		fkv AS (SELECT id FROM mkv UNION ALL SELECT NULL WHERE NOT EXISTS (SELECT * FROM mkv))
+		SELECT ckv.*, %s FROM ckv, fkv LEFT JOIN kine AS k ON k.id = fkv.id ORDER BY k.name ASC
 		`
 	insertSQL = `
 		INSERT %s INTO kine(name, created, deleted, create_revision, prev_revision, lease, value, old_value)
@@ -57,12 +57,12 @@ var (
 	EqualsNameSQL  = `SELECT MAX(id) AS id FROM kine WHERE name = ? %s`
 	AnyNameSQL     = `SELECT MAX(id) AS id FROM kine %s GROUP BY name`
 
-	allSQL     = fmt.Sprintf(ListFmt, AnyNameSQL, CurrentRevSQL, CompactRevSQL, Columns, Nulls(Columns))
-	allValSQL  = fmt.Sprintf(ListFmt, AnyNameSQL, CurrentRevSQL, CompactRevSQL, WithVal, Nulls(WithVal))
-	listSQL    = fmt.Sprintf(ListFmt, BetweenNameSQL, CurrentRevSQL, CompactRevSQL, Columns, Nulls(Columns))
-	listValSQL = fmt.Sprintf(ListFmt, BetweenNameSQL, CurrentRevSQL, CompactRevSQL, WithVal, Nulls(WithVal))
-	getSQL     = fmt.Sprintf(ListFmt, EqualsNameSQL, CurrentRevSQL, CompactRevSQL, Columns, Nulls(Columns))
-	getValSQL  = fmt.Sprintf(ListFmt, EqualsNameSQL, CurrentRevSQL, CompactRevSQL, WithVal, Nulls(WithVal))
+	allSQL     = fmt.Sprintf(ListFmt, AnyNameSQL, CurrentRevSQL, CompactRevSQL, Qualify("k", Columns))
+	allValSQL  = fmt.Sprintf(ListFmt, AnyNameSQL, CurrentRevSQL, CompactRevSQL, Qualify("k", WithVal))
+	listSQL    = fmt.Sprintf(ListFmt, BetweenNameSQL, CurrentRevSQL, CompactRevSQL, Qualify("k", Columns))
+	listValSQL = fmt.Sprintf(ListFmt, BetweenNameSQL, CurrentRevSQL, CompactRevSQL, Qualify("k", WithVal))
+	getSQL     = fmt.Sprintf(ListFmt, EqualsNameSQL, CurrentRevSQL, CompactRevSQL, Qualify("k", Columns))
+	getValSQL  = fmt.Sprintf(ListFmt, EqualsNameSQL, CurrentRevSQL, CompactRevSQL, Qualify("k", WithVal))
 )
 
 type ErrRetry func(error) bool
@@ -214,19 +214,19 @@ func OpenDB(ctx context.Context, wg *sync.WaitGroup, driverName string, connecto
 			WITH
 			ikv AS (%s),
 			ckv AS (SELECT * FROM (%s) AS current_rev, (%s) AS compact_rev),
-			mkv AS (SELECT %s FROM kine WHERE id = (SELECT * FROM ikv) AND (deleted = 0 OR ?)),
-			fkv AS (SELECT * FROM mkv UNION ALL SELECT %s WHERE NOT EXISTS (SELECT * FROM mkv))
-			SELECT * FROM ckv, fkv`,
-			fmt.Sprintf(EqualsNameSQL, ""), CurrentRevSQL, CompactRevSQL, Columns, Nulls(Columns)), opts, "GetSingle"),
+			mkv AS (SELECT id FROM kine WHERE id = (SELECT * FROM ikv) AND (deleted = 0 OR ?)),
+			fkv AS (SELECT id FROM mkv UNION ALL SELECT NULL WHERE NOT EXISTS (SELECT * FROM mkv))
+			SELECT ckv.*, %s FROM ckv, fkv LEFT JOIN kine AS k ON k.id = fkv.id`,
+			fmt.Sprintf(EqualsNameSQL, ""), CurrentRevSQL, CompactRevSQL, Qualify("k", Columns)), opts, "GetSingle"),
 
 		GetSingleValSQL: query.New(fmt.Sprintf(`
 			WITH
 			ikv AS (%s),
 			ckv AS (SELECT * FROM (%s) AS current_rev, (%s) AS compact_rev),
-			mkv AS (SELECT %s FROM kine WHERE id = (SELECT * FROM ikv) AND (deleted = 0 OR ?)),
-			fkv AS (SELECT * FROM mkv UNION ALL SELECT %s WHERE NOT EXISTS (SELECT * FROM mkv))
-			SELECT * FROM ckv, fkv`,
-			fmt.Sprintf(EqualsNameSQL, ""), CurrentRevSQL, CompactRevSQL, WithVal, Nulls(WithVal)), opts, "GetSingleVal"),
+			mkv AS (SELECT id FROM kine WHERE id = (SELECT * FROM ikv) AND (deleted = 0 OR ?)),
+			fkv AS (SELECT id FROM mkv UNION ALL SELECT NULL WHERE NOT EXISTS (SELECT * FROM mkv))
+			SELECT ckv.*, %s FROM ckv, fkv LEFT JOIN kine AS k ON k.id = fkv.id`,
+			fmt.Sprintf(EqualsNameSQL, ""), CurrentRevSQL, CompactRevSQL, Qualify("k", WithVal)), opts, "GetSingleVal"),
 
 		CountAllCurrentSQL: query.New(fmt.Sprintf(`
 			SELECT (%s), COUNT(id)
@@ -259,26 +259,26 @@ func OpenDB(ctx context.Context, wg *sync.WaitGroup, driverName string, connecto
 		AfterOldValSQL: query.New(fmt.Sprintf(`
 			WITH
 			ckv AS (SELECT * FROM (%s) AS current_rev, (%s) AS compact_rev),
-			mkv AS (SELECT %s FROM kine WHERE name >= ? AND name < ? AND id > ?),
-			fkv AS (SELECT * FROM mkv UNION ALL SELECT %s WHERE NOT EXISTS (SELECT * FROM mkv))
-			SELECT * FROM ckv, fkv ORDER BY id ASC`,
-			CurrentRevSQL, CompactRevSQL, WithOldVal, Nulls(WithOldVal)), opts, "AfterOldVal"),
+			mkv AS (SELECT id FROM kine WHERE name >= ? AND name < ? AND id > ?),
+			fkv AS (SELECT id FROM mkv UNION ALL SELECT NULL WHERE NOT EXISTS (SELECT * FROM mkv))
+			SELECT ckv.*, %s FROM ckv, fkv LEFT JOIN kine AS k ON k.id = fkv.id ORDER BY k.id ASC`,
+			CurrentRevSQL, CompactRevSQL, Qualify("k", WithOldVal)), opts, "AfterOldVal"),
 
 		AfterAllOldValSQL: query.New(fmt.Sprintf(`
 			WITH
 			ckv AS (SELECT * FROM (%s) AS current_rev, (%s) AS compact_rev),
-			mkv AS (SELECT %s FROM kine WHERE id > ?),
-			fkv AS (SELECT * FROM mkv UNION ALL SELECT %s WHERE NOT EXISTS (SELECT * FROM mkv))
-			SELECT * FROM ckv, fkv ORDER BY id ASC`,
-			CurrentRevSQL, CompactRevSQL, WithOldVal, Nulls(WithOldVal)), opts, "AfterAllOldVal"),
+			mkv AS (SELECT id FROM kine WHERE id > ?),
+			fkv AS (SELECT id FROM mkv UNION ALL SELECT NULL WHERE NOT EXISTS (SELECT * FROM mkv))
+			SELECT ckv.*, %s FROM ckv, fkv LEFT JOIN kine AS k ON k.id = fkv.id ORDER BY k.id ASC`,
+			CurrentRevSQL, CompactRevSQL, Qualify("k", WithOldVal)), opts, "AfterAllOldVal"),
 
 		AfterSingleOldValSQL: query.New(fmt.Sprintf(`
 			WITH
 			ckv AS (SELECT * FROM (%s) AS current_rev, (%s) AS compact_rev),
-			mkv AS (SELECT %s FROM kine WHERE name = ? AND id > ?),
-			fkv AS (SELECT * FROM mkv UNION ALL SELECT %s WHERE NOT EXISTS (SELECT * FROM mkv))
-			SELECT * FROM ckv, fkv ORDER BY id ASC`,
-			CurrentRevSQL, CompactRevSQL, WithOldVal, Nulls(WithOldVal)), opts, "AfterSingleOldVal"),
+			mkv AS (SELECT id FROM kine WHERE name = ? AND id > ?),
+			fkv AS (SELECT id FROM mkv UNION ALL SELECT NULL WHERE NOT EXISTS (SELECT * FROM mkv))
+			SELECT ckv.*, %s FROM ckv, fkv LEFT JOIN kine AS k ON k.id = fkv.id ORDER BY k.id ASC`,
+			CurrentRevSQL, CompactRevSQL, Qualify("k", WithOldVal)), opts, "AfterSingleOldVal"),
 
 		DeleteSQL: query.New(`
 			DELETE FROM kine
@@ -616,7 +616,17 @@ func (d *Generic) TranslateStartKey(startKey string) string {
 	return startKey
 }
 
-// make a list of nulls equal to a list of columns
+// Qualify prefixes every column in cols with a table alias, so that the columns
+// can be selected from a join without depending on unqualified name resolution.
+func Qualify(prefix, cols string) string {
+	c := strings.Split(cols, ", ")
+	for i := range c {
+		c[i] = prefix + "." + c[i]
+	}
+	return strings.Join(c, ", ")
+}
+
+// Nulls makes a list of nulls equal to a list of columns.
 func Nulls(cols string) string {
 	c := strings.Split(cols, ", ")
 	for i := range c {
