@@ -65,14 +65,16 @@ func (l *LimitedServer) compact(ctx context.Context, compareVersion int64, value
 	}
 
 	if compareVersion == version {
+		var ok bool
 		value := EncodeVersion(version+1, value)
 		if version == 0 {
 			rev, err = l.backend.Create(ctx, string(compactRevAPI), value, 0)
+			ok = err == nil
 		} else {
-			rev, _, _, err = l.backend.Update(ctx, string(compactRevAPI), value, modRev, 0)
+			rev, _, ok, err = l.backend.Update(ctx, string(compactRevAPI), value, modRev, 0)
 		}
 
-		if err != nil {
+		if !ok {
 			// create or update failed, get the version from the current value
 			rev, kv, err = l.backend.Get(ctx, string(compactRevAPI), 0, false)
 			if err != nil {
