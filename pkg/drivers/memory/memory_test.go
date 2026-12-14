@@ -11,7 +11,7 @@ import (
 	"github.com/k3s-io/kine/pkg/server"
 	"github.com/k3s-io/kine/pkg/ttl"
 	"github.com/sirupsen/logrus"
-	"github.com/tidwall/btree"
+	"github.com/tidwall/btree/v2"
 )
 
 //revive:disable:unhandled-error
@@ -61,7 +61,7 @@ func setupBackend(t *testing.T) (*Memory, context.Context) {
 	logrus.SetLevel(logrus.TraceLevel)
 	logrus.SetOutput(t.Output())
 	b := &Memory{
-		keys:     btree.NewMap[string, []*entry](0),
+		keys:     &btree.Map[string, []*entry]{},
 		notifyCh: make(chan int64, 1024),
 		ctx:      t.Context(),
 	}
@@ -69,6 +69,7 @@ func setupBackend(t *testing.T) (*Memory, context.Context) {
 
 	// Skip Start() to avoid the production seed entries (compact_rev_key,
 	// /registry/health) so tests can assert exact revision values.
+	b.currentRevision.Add(1)
 	go ttl.Run(b.ctx, b)
 	return b, b.ctx
 }
@@ -78,18 +79,18 @@ func TestCreate(t *testing.T) {
 
 	rev, err := b.Create(ctx, "/test/a", []byte("val-a"), 0)
 	noErr(t, err)
-	expEqual(t, int64(1), rev)
+	expEqual(t, int64(2), rev)
 
 	_, err = b.Create(ctx, "/test/a", []byte("val-a"), 0)
 	expEqualErr(t, server.ErrKeyExists, err)
 
 	rev, err = b.Create(ctx, "/test/a/b", nil, 0)
 	noErr(t, err)
-	expEqual(t, int64(2), rev)
+	expEqual(t, int64(3), rev)
 
 	rev, err = b.Create(ctx, "/test/a/b/c", nil, 0)
 	noErr(t, err)
-	expEqual(t, int64(3), rev)
+	expEqual(t, int64(4), rev)
 
 	_, count, err := b.Count(ctx, "/test/", "/test0", 0)
 	noErr(t, err)
@@ -108,12 +109,12 @@ func TestCreateAfterDelete(t *testing.T) {
 
 	rev, err = b.Create(ctx, "/test/a", []byte("v2"), 0)
 	noErr(t, err)
-	expEqual(t, int64(3), rev)
+	expEqual(t, int64(4), rev)
 
 	_, kv, err := b.Get(ctx, "/test/a", 0, false)
 	noErr(t, err)
 	expEqual(t, "v2", string(kv.Value))
-	expEqual(t, int64(3), kv.CreateRevision)
+	expEqual(t, int64(4), kv.CreateRevision)
 	expEqual(t, int64(1), kv.Version)
 }
 
@@ -125,12 +126,12 @@ func TestGet(t *testing.T) {
 
 	rev, kv, err := b.Get(ctx, "/test/a", 0, false)
 	noErr(t, err)
-	expEqual(t, int64(1), rev)
+	expEqual(t, int64(2), rev)
 	expEqual(t, "/test/a", kv.Key)
 	expEqual(t, "b", string(kv.Value))
 	expEqual(t, int64(5), kv.Lease)
-	expEqual(t, int64(1), kv.ModRevision)
-	expEqual(t, int64(1), kv.CreateRevision)
+	expEqual(t, int64(2), kv.ModRevision)
+	expEqual(t, int64(2), kv.CreateRevision)
 
 	_, kv, err = b.Get(ctx, "/test/nonexistent", 0, false)
 	noErr(t, err)
@@ -158,7 +159,7 @@ func TestGetAtRevision(t *testing.T) {
 
 	rev, kv, err = b.Get(ctx, "/test/a", 0, false)
 	noErr(t, err)
-	expEqual(t, int64(2), rev)
+	expEqual(t, int64(3), rev)
 	expEqual(t, "v2", string(kv.Value))
 }
 
@@ -167,32 +168,32 @@ func TestUpdate(t *testing.T) {
 
 	rev, err := b.Create(ctx, "/test/a", []byte("b"), 1)
 	noErr(t, err)
-	expEqual(t, int64(1), rev)
+	expEqual(t, int64(2), rev)
 
 	rev, kv, ok, err := b.Update(ctx, "/test/a", []byte("c"), rev, 0)
 	noErr(t, err)
-	expEqual(t, int64(2), rev)
+	expEqual(t, int64(3), rev)
 	expEqual(t, true, ok)
 	expEqual(t, "/test/a", kv.Key)
 	expEqual(t, "c", string(kv.Value))
 	expEqual(t, int64(0), kv.Lease)
-	expEqual(t, int64(2), kv.ModRevision)
-	expEqual(t, int64(1), kv.CreateRevision)
+	expEqual(t, int64(3), kv.ModRevision)
+	expEqual(t, int64(2), kv.CreateRevision)
 	expEqual(t, int64(2), kv.Version)
 
 	rev, kv, ok, err = b.Update(ctx, "/test/a", []byte("d"), rev, 3)
 	noErr(t, err)
-	expEqual(t, int64(3), rev)
+	expEqual(t, int64(4), rev)
 	expEqual(t, true, ok)
 	expEqual(t, "d", string(kv.Value))
 	expEqual(t, int64(3), kv.Lease)
-	expEqual(t, int64(1), kv.CreateRevision)
+	expEqual(t, int64(2), kv.CreateRevision)
 	expEqual(t, int64(3), kv.Version)
 
 	// Wrong revision.
 	rev, _, ok, err = b.Update(ctx, "/test/a", []byte("e"), 1, 0)
 	noErr(t, err)
-	expEqual(t, int64(3), rev)
+	expEqual(t, int64(4), rev)
 	expEqual(t, false, ok)
 
 	// Nonexistent key.
@@ -206,17 +207,17 @@ func TestDelete(t *testing.T) {
 
 	rev, err := b.Create(ctx, "/test/a", []byte("b"), 1)
 	noErr(t, err)
-	expEqual(t, int64(1), rev)
-
-	rev, kv, ok, err := b.Delete(ctx, "/test/a", int64(1))
-	noErr(t, err)
 	expEqual(t, int64(2), rev)
+
+	rev, kv, ok, err := b.Delete(ctx, "/test/a", int64(2))
+	noErr(t, err)
+	expEqual(t, int64(3), rev)
 	expEqual(t, true, ok)
 	expEqual(t, "/test/a", kv.Key)
 	expEqual(t, "b", string(kv.Value))
 	expEqual(t, int64(1), kv.Lease)
-	expEqual(t, int64(1), kv.ModRevision)
-	expEqual(t, int64(1), kv.CreateRevision)
+	expEqual(t, int64(2), kv.ModRevision)
+	expEqual(t, int64(2), kv.CreateRevision)
 
 	// Already deleted.
 	_, _, ok, err = b.Delete(ctx, "/test/a", 0)
@@ -226,7 +227,7 @@ func TestDelete(t *testing.T) {
 	// Re-create and try wrong revision.
 	rev, err = b.Create(ctx, "/test/a", []byte("b"), 0)
 	noErr(t, err)
-	expEqual(t, int64(3), rev)
+	expEqual(t, int64(4), rev)
 
 	_, _, ok, err = b.Delete(ctx, "/test/a", 1)
 	noErr(t, err)
@@ -235,7 +236,7 @@ func TestDelete(t *testing.T) {
 	// Force delete (revision=0).
 	rev, _, ok, err = b.Delete(ctx, "/test/a", 0)
 	noErr(t, err)
-	expEqual(t, int64(4), rev)
+	expEqual(t, int64(5), rev)
 	expEqual(t, true, ok)
 }
 
@@ -253,28 +254,28 @@ func TestList(t *testing.T) {
 	// All keys under prefix.
 	rev, ents, err := b.List(ctx, "/test/", "/test0", 0, 0, false)
 	noErr(t, err)
-	expEqual(t, int64(7), rev)
+	expEqual(t, int64(8), rev)
 	expEqual(t, 7, len(ents))
 	expSortedKeys(t, ents)
 
 	// Prefix sub-tree.
 	rev, ents, err = b.List(ctx, "/test/a", "/test/b", 0, 0, false)
 	noErr(t, err)
-	expEqual(t, int64(7), rev)
+	expEqual(t, int64(8), rev)
 	expEqual(t, 3, len(ents))
 	expSortedKeys(t, ents)
 
 	// Start key.
 	rev, ents, err = b.List(ctx, "/test/b", "/test0", 0, 0, false)
 	noErr(t, err)
-	expEqual(t, int64(7), rev)
+	expEqual(t, int64(8), rev)
 	expEqual(t, 4, len(ents))
 	expSortedKeys(t, ents)
 
 	// At a revision.
-	rev, ents, err = b.List(ctx, "/test/", "/test0", 0, 3, false)
+	rev, ents, err = b.List(ctx, "/test/", "/test0", 0, 4, false)
 	noErr(t, err)
-	expEqual(t, int64(7), rev)
+	expEqual(t, int64(8), rev)
 	expEqual(t, 3, len(ents))
 	expSortedKeys(t, ents)
 	expEqualKeys(t, []string{"/test/a", "/test/a/b/c", "/test/b"}, ents)
@@ -282,7 +283,7 @@ func TestList(t *testing.T) {
 	// Full list with limit
 	rev, ents, err = b.List(ctx, "/test/", "/test0", 4, 0, false)
 	noErr(t, err)
-	expEqual(t, int64(7), rev)
+	expEqual(t, int64(8), rev)
 	expEqual(t, 4, len(ents))
 	expSortedKeys(t, ents)
 	expEqualKeys(t, []string{"/test/a", "/test/a/b", "/test/a/b/c", "/test/b"}, ents)
@@ -290,7 +291,7 @@ func TestList(t *testing.T) {
 	// Start key with range.
 	rev, ents, err = b.List(ctx, "/test/c", "/test0", 0, 0, false)
 	noErr(t, err)
-	expEqual(t, int64(7), rev)
+	expEqual(t, int64(8), rev)
 	expEqual(t, 3, len(ents))
 	expSortedKeys(t, ents)
 	expEqualKeys(t, []string{"/test/c", "/test/d/a", "/test/d/b"}, ents)
@@ -318,11 +319,11 @@ func TestCount(t *testing.T) {
 
 	rev, count, err := b.Count(ctx, "/test/", "/test0", 0)
 	noErr(t, err)
-	expEqual(t, int64(3), rev)
+	expEqual(t, int64(4), rev)
 	expEqual(t, int64(3), count)
 
 	// Count at an earlier revision.
-	_, count, err = b.Count(ctx, "/test/", "/test0", 2)
+	_, count, err = b.Count(ctx, "/test/", "/test0", 3)
 	noErr(t, err)
 	expEqual(t, int64(2), count)
 }
@@ -334,9 +335,9 @@ func TestCompact(t *testing.T) {
 	b.Create(ctx, "/test/b", nil, 0)
 	b.Create(ctx, "/test/c", nil, 0)
 
-	rev, err := b.Compact(ctx, 2)
+	rev, err := b.Compact(ctx, 3)
 	noErr(t, err)
-	expEqual(t, int64(3), rev)
+	expEqual(t, int64(4), rev)
 
 	// List at compacted revision should fail.
 	_, _, err = b.List(ctx, "/test/", "/test0", 0, 1, false)
@@ -348,7 +349,7 @@ func TestCompact(t *testing.T) {
 	expEqual(t, 3, len(ents))
 
 	// List at the compact boundary should work.
-	_, ents, err = b.List(ctx, "/test/", "/test0", 0, 2, false)
+	_, ents, err = b.List(ctx, "/test/", "/test0", 0, 3, false)
 	noErr(t, err)
 	expEqual(t, 2, len(ents))
 }
@@ -356,9 +357,9 @@ func TestCompact(t *testing.T) {
 func TestCompactTrimsHistory(t *testing.T) {
 	b, ctx := setupBackend(t)
 
-	rev1, _ := b.Create(ctx, "/test/a", []byte("v1"), 0)
+	rev2, _ := b.Create(ctx, "/test/a", []byte("v1"), 0)
 	b.Create(ctx, "/test/b", []byte("v1"), 0)
-	rev3, _, _, _ := b.Update(ctx, "/test/a", []byte("v2"), rev1, 0)
+	rev3, _, _, _ := b.Update(ctx, "/test/a", []byte("v2"), rev2, 0)
 	b.Update(ctx, "/test/a", []byte("v3"), rev3, 0)
 	// 4 log entries, /test/a has 3 versions, /test/b has 1.
 
@@ -366,21 +367,21 @@ func TestCompactTrimsHistory(t *testing.T) {
 		t.Fatalf("log length before compact: got %d, want 4", got)
 	}
 
-	if _, err := b.Compact(ctx, 4); err != nil {
+	if _, err := b.Compact(ctx, 5); err != nil {
 		t.Fatal(err)
 	}
 
-	// After compact at rev 4 every log entry is at-or-below the boundary, so
-	// the log should contain only 4. Per-key history in m.keys still holds each
+	// After compact at rev 5 every log entry is at-or-below the boundary, so
+	// the log should contain only [5]. Per-key history in m.keys still holds each
 	// key's floor entry so reads at the compact boundary resolve correctly.
 	if got := len(b.log); got != 1 {
 		t.Fatalf("log length after compact: got %d, want 1", got)
 	}
-	histA, _ := b.keys.Get("/test/a")
+	histA := b.keys.Get("/test/a")
 	if got := len(histA); got != 1 {
 		t.Fatalf("/test/a history after compact: got %d, want 1", got)
 	}
-	histB, _ := b.keys.Get("/test/b")
+	histB := b.keys.Get("/test/b")
 	if got := len(histB); got != 1 {
 		t.Fatalf("/test/b history after compact: got %d, want 1", got)
 	}
@@ -405,19 +406,19 @@ func TestCompactDropsTombstones(t *testing.T) {
 	rev1, _ := b.Create(ctx, "/test/a", []byte("v1"), 0)
 	b.Create(ctx, "/test/b", []byte("v1"), 0)
 	b.Delete(ctx, "/test/a", rev1)
-	// Log: create a (1), create b (2), delete a (3).
+	// Log: create a (2), create b (3), delete a (4).
 
-	if _, err := b.Compact(ctx, 3); err != nil {
+	if _, err := b.Compact(ctx, 4); err != nil {
 		t.Fatal(err)
 	}
 
 	// /test/a's tombstone at rev 3 is at-or-below the compact boundary,
 	// so the entire history should be removed.
-	if _, ok := b.keys.Get("/test/a"); !ok {
+	if !b.keys.Contains("/test/a") {
 		t.Fatal("expected /test/a to be retained after compacting tombstone")
 	}
 	// /test/b's floor is its create at rev 2, kept in m.keys.
-	histB, ok := b.keys.Get("/test/b")
+	histB, ok := b.keys.Lookup("/test/b")
 	if !ok || len(histB) != 1 {
 		t.Fatalf("/test/b history after compact: got %v, want 1 entry", histB)
 	}
@@ -430,21 +431,21 @@ func TestCompactDropsTombstones(t *testing.T) {
 func TestCompactStraddlesBoundary(t *testing.T) {
 	b, ctx := setupBackend(t)
 
-	b.Create(ctx, "/test/a", []byte("v1"), 0) // rev 1
-	b.Create(ctx, "/test/b", []byte("v1"), 0) // rev 2
-	b.Create(ctx, "/test/c", []byte("v1"), 0) // rev 3
-	b.Create(ctx, "/test/d", []byte("v1"), 0) // rev 4
-	b.Create(ctx, "/test/e", []byte("v1"), 0) // rev 5
+	b.Create(ctx, "/test/a", []byte("v1"), 0) // rev 2
+	b.Create(ctx, "/test/b", []byte("v1"), 0) // rev 3
+	b.Create(ctx, "/test/c", []byte("v1"), 0) // rev 4
+	b.Create(ctx, "/test/d", []byte("v1"), 0) // rev 5
+	b.Create(ctx, "/test/e", []byte("v1"), 0) // rev 6
 
 	if got := len(b.log); got != 5 {
 		t.Fatalf("log length before compact: got %d, want 5", got)
 	}
 
-	if got, _ := b.logIndexAfter(1); got != 1 {
-		t.Fatalf("logIndexAfter(1): got %d, want 1", got)
+	if got, _ := b.logIndexAfter(2); got != 1 {
+		t.Fatalf("logIndexAfter(2): got %d, want 1", got)
 	}
 
-	if _, err := b.Compact(ctx, 1); err != nil {
+	if _, err := b.Compact(ctx, 2); err != nil {
 		t.Fatal(err)
 	}
 
@@ -452,37 +453,37 @@ func TestCompactStraddlesBoundary(t *testing.T) {
 		t.Fatalf("log length after compact(1): got %d, want 5", got)
 	}
 
-	if got, _ := b.logIndexAfter(1); got != 1 {
-		t.Fatalf("logIndexAfter(3): got %d, want 1", got)
+	if got, _ := b.logIndexAfter(2); got != 1 {
+		t.Fatalf("logIndexAfter(2): got %d, want 1", got)
 	}
 
-	if _, err := b.Compact(ctx, 3); err != nil {
+	if _, err := b.Compact(ctx, 4); err != nil {
 		t.Fatal(err)
 	}
 
-	// Log keeps entries at or above compactRev: rev 3, 4, 5.
+	// Log keeps entries at or above compactRev: rev 4, 5, 6.
 	if got := len(b.log); got != 3 {
-		t.Fatalf("log length after compact(3): got %d, want 3", got)
+		t.Fatalf("log length after compact(4): got %d, want 3", got)
 	}
-	if got := b.log[0].revision; got != 3 {
-		t.Fatalf("log[0].revision: got %d, want 3", got)
+	if got := b.log[0].revision; got != 4 {
+		t.Fatalf("log[0].revision: got %d, want 4", got)
 	}
-	if got := b.log[1].revision; got != 4 {
-		t.Fatalf("log[1].revision: got %d, want 4", got)
+	if got := b.log[1].revision; got != 5 {
+		t.Fatalf("log[1].revision: got %d, want 5", got)
 	}
-	if got := b.log[2].revision; got != 5 {
-		t.Fatalf("log[2].revision: got %d, want 5", got)
+	if got := b.log[2].revision; got != 6 {
+		t.Fatalf("log[2].revision: got %d, want 6", got)
 	}
 
 	// logIndexAfter math is anchored at compactRev+1 if compactRev is nonzero
-	if got, _ := b.logIndexAfter(3); got != 1 {
-		t.Fatalf("logIndexAfter(3): got %d, want 1", got)
+	if got, _ := b.logIndexAfter(4); got != 1 {
+		t.Fatalf("logIndexAfter(4): got %d, want 1", got)
 	}
-	if got, _ := b.logIndexAfter(4); got != 2 {
-		t.Fatalf("logIndexAfter(4): got %d, want 2", got)
+	if got, _ := b.logIndexAfter(5); got != 2 {
+		t.Fatalf("logIndexAfter(5): got %d, want 2", got)
 	}
-	if got, _ := b.logIndexAfter(5); got != 3 {
-		t.Fatalf("logIndexAfter(5): got %d, want 3", got)
+	if got, _ := b.logIndexAfter(6); got != 3 {
+		t.Fatalf("logIndexAfter(6): got %d, want 3", got)
 	}
 }
 
@@ -491,13 +492,13 @@ func TestCurrentRevision(t *testing.T) {
 
 	rev, err := b.CurrentRevision(ctx)
 	noErr(t, err)
-	expEqual(t, int64(0), rev)
+	expEqual(t, int64(1), rev)
 
 	b.Create(ctx, "/test/a", nil, 0)
 
 	rev, err = b.CurrentRevision(ctx)
 	noErr(t, err)
-	expEqual(t, int64(1), rev)
+	expEqual(t, int64(2), rev)
 }
 
 func TestDbSize(t *testing.T) {
