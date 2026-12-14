@@ -59,9 +59,9 @@ var (
 		WITH
 		ikv AS (%s),
 		ckv AS (SELECT * FROM (%s) AS current_rev, (%s) AS compact_rev),
-		mkv AS (SELECT %s FROM kine INNER JOIN ikv USING (id) WHERE (ikv_deleted = 0 OR ?) ORDER BY ikv_name ASC %s),
-		fkv AS (SELECT * FROM mkv UNION ALL SELECT %s WHERE NOT EXISTS (SELECT * FROM mkv))
-		SELECT * from ckv, fkv ORDER BY name ASC
+		mkv AS (SELECT id, ikv_name FROM kine INNER JOIN ikv USING (id) WHERE (ikv_deleted = 0 OR ?) ORDER BY ikv_name ASC %s),
+		fkv AS (SELECT id FROM mkv UNION ALL SELECT NULL WHERE NOT EXISTS (SELECT * FROM mkv))
+		SELECT ckv.*, %s FROM ckv, fkv LEFT JOIN kine AS k ON k.id = fkv.id ORDER BY k.name ASC
 		`
 	// use a subquery to extract `name, id DESC, deleted` so that the postgres
 	// query planner will make use of kine_list_query_index; by default the `MAX(id)`
@@ -72,8 +72,8 @@ var (
 		WHERE name >= ? AND name < ? %s
 		ORDER BY ikv_name ASC, id DESC`
 
-	listSQL    = fmt.Sprintf(listFmt, distinctNameSQL, generic.CurrentRevSQL, generic.CompactRevSQL, generic.Columns, query.LimitToken, generic.Nulls(generic.Columns))
-	listValSQL = fmt.Sprintf(listFmt, distinctNameSQL, generic.CurrentRevSQL, generic.CompactRevSQL, generic.WithVal, query.LimitToken, generic.Nulls(generic.WithVal))
+	listSQL    = fmt.Sprintf(listFmt, distinctNameSQL, generic.CurrentRevSQL, generic.CompactRevSQL, query.LimitToken, generic.Qualify("k", generic.Columns))
+	listValSQL = fmt.Sprintf(listFmt, distinctNameSQL, generic.CurrentRevSQL, generic.CompactRevSQL, query.LimitToken, generic.Qualify("k", generic.WithVal))
 
 	schemaMigrations = []string{
 		`ALTER TABLE kine ALTER COLUMN id SET DATA TYPE BIGINT, ALTER COLUMN create_revision SET DATA TYPE BIGINT, ALTER COLUMN prev_revision SET DATA TYPE BIGINT; ALTER SEQUENCE kine_id_seq AS BIGINT`,
