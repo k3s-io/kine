@@ -121,7 +121,7 @@ func translateErr(err error) error {
 func (b *backend) Create(ctx context.Context, key string, value []byte, lease int64) (int64, error) {
 	rev, err := b.node.Create(ctx, key, value, lease)
 	if errors.Is(err, t4.ErrKeyExists) {
-		return 0, kserver.ErrKeyExists
+		return b.node.CurrentRevision(), kserver.ErrKeyExists
 	}
 	return rev, translateErr(err)
 }
