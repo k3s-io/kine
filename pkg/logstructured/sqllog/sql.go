@@ -38,6 +38,7 @@ type SQLLog struct {
 	compactIsolation      sql.IsolationLevel
 	compactMinRetain      int64
 	compactBatchSize      int64
+	disableHealthKey      bool
 	pollInterval          time.Duration
 	pollBatchSize         int64
 }
@@ -53,6 +54,7 @@ func New(d server.Dialect, wg *sync.WaitGroup, cfg *drivers.Config) *SQLLog {
 		compactIsolation:      cmp.Or(cfg.CompactIsolation, sql.LevelSerializable),
 		compactMinRetain:      cfg.CompactMinRetain,
 		compactBatchSize:      cfg.CompactBatchSize,
+		disableHealthKey:      cfg.DisableHealthKey,
 		pollInterval:          cfg.PollInterval,
 		pollBatchSize:         cfg.PollBatchSize,
 	}
@@ -65,6 +67,10 @@ func (s *SQLLog) Start(ctx context.Context) error {
 
 	s.ctx = ctx
 	return s.compactStart(s.ctx)
+}
+
+func (s *SQLLog) HealthKey() bool {
+	return !s.disableHealthKey
 }
 
 func (s *SQLLog) compactStart(ctx context.Context) error {
