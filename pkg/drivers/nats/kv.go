@@ -15,7 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sirupsen/logrus"
-	"github.com/tidwall/btree"
+	"github.com/tidwall/btree/v2"
 )
 
 var errStopKeyValue = errors.New("stopping key value")
@@ -152,7 +152,7 @@ func NewKeyValue(name string, wg *sync.WaitGroup, bucket jetstream.KeyValue, js 
 		js:         js,
 		kc:         &keyCodec{},
 		vc:         &valueCodec{},
-		bt:         btree.NewMap[string, []*seqOp](0),
+		bt:         &btree.Map[string, []*seqOp]{},
 		ew:         NewExpireWatcher(deleteFn),
 		seqCond:    sync.NewCond(&sync.Mutex{}),
 		readyCh:    make(chan struct{}),
@@ -467,26 +467,14 @@ func (e *KeyValue) List(ctx context.Context, key, end string, limit, revision in
 	if err != nil {
 		return nil, err
 	}
-
-	it := e.bt.Iter()
-	if !it.Seek(key) {
-		return nil, nil
-	}
-
+	e.btm.Lock()
+	bt := e.bt.Clone()
+	e.btm.Unlock()
 	var matches []*keySeq
-
-	e.btm.RLock()
-	for {
-		k := it.Key()
-		if k == "" {
-			it.Next()
-			continue
-		}
+	for k, v := range bt.Ascend(key) {
 		if !keyString(k).InRange(key, end) {
 			break
 		}
-
-		v := it.Value()
 
 		// Get the latest update for the key.
 		if op := getSeqOp(v, revision, false); op != nil {
@@ -496,12 +484,7 @@ func (e *KeyValue) List(ctx context.Context, key, end string, limit, revision in
 		if limit > 0 && int64(len(matches)) >= limit {
 			break
 		}
-
-		if !it.Next() {
-			break
-		}
 	}
-	e.btm.RUnlock()
 
 	var entries []jetstream.KeyValueEntry
 	for _, m := range matches {
@@ -626,21 +609,18 @@ func (e *KeyValue) getRevision(ctx context.Context, key string, revision int64) 
 func (e *KeyValue) checkRevision(key string, revision int64) error {
 	if key != "" {
 		e.btm.RLock()
-		_, ok := e.bt.Get(key)
-		if !ok {
-			e.btm.RUnlock()
+		defer e.btm.RUnlock()
+		if !e.bt.Contains(key) {
 			return jetstream.ErrKeyNotFound
 		}
-		e.btm.RUnlock()
 	}
 
 	if revision > 0 {
 		currRev := e.BucketRevision()
+		compactRev := e.compactRev.Load()
 		if revision > currRev {
 			return server.ErrFutureRev
 		}
-
-		compactRev := e.compactRev.Load()
 
 		if revision < compactRev {
 			return server.ErrCompacted
@@ -710,7 +690,7 @@ func (e *KeyValue) btreeWatcher(ctx context.Context, hsize int) error {
 
 			e.btm.Lock()
 
-			val, ok := e.bt.Get(key)
+			val, ok := e.bt.Lookup(key)
 			if !ok {
 				val = make([]*seqOp, 0, hsize)
 			}
@@ -752,34 +732,20 @@ func (e *KeyValue) getListOps(key, end string, revision int64) ([]*keySeq, error
 		return nil, err
 	}
 
-	it := e.bt.Iter()
-	if key != "" {
-		if ok := it.Seek(key); !ok {
-			return nil, nil
-		}
-	}
-
+	e.btm.Lock()
+	bt := e.bt.Clone()
+	e.btm.Unlock()
 	var matches []*keySeq
-
-	e.btm.RLock()
-	for {
-		k := it.Key()
+	for k, v := range bt.Ascend(key) {
 		if (end == "" && k != key) || (end != "" && k >= end) {
 			break
 		}
-
-		v := it.Value()
 
 		// Get the latest update for the key.
 		if op := getSeqOp(v, revision, false); op != nil {
 			matches = append(matches, &keySeq{key: k, seq: op.seq})
 		}
-
-		if !it.Next() {
-			break
-		}
 	}
-	e.btm.RUnlock()
 
 	return matches, nil
 }
@@ -787,9 +753,9 @@ func (e *KeyValue) getListOps(key, end string, revision int64) ([]*keySeq, error
 // getRevisionOp returns the latest btree operation for the requested revision
 func (e *KeyValue) getRevisionOp(key string, revision int64, allowDeleted bool) (*seqOp, error) {
 	e.btm.RLock()
-	val, _ := e.bt.Get(key)
-	op := getSeqOp(val, revision, allowDeleted)
+	val := e.bt.Get(key)
 	e.btm.RUnlock()
+	op := getSeqOp(val, revision, allowDeleted)
 
 	if op == nil {
 		return nil, jetstream.ErrKeyNotFound

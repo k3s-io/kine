@@ -38,7 +38,10 @@ func setupBackend(ctx context.Context, wg *sync.WaitGroup, t *testing.T) (*serve
 	noErr(t, err)
 
 	l := logrus.New()
-	l.SetOutput(io.Discard)
+	l.SetOutput(t.Output())
+	t.Cleanup(func() {
+		l.SetOutput(io.Discard)
+	})
 
 	b := Backend{
 		l: l,
