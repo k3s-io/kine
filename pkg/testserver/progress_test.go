@@ -8,6 +8,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.etcd.io/etcd/server/v3/embed"
 )
 
 // Once writes stop, a watch progress notification should report the same
@@ -16,7 +17,10 @@ func TestProgressRevision(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping progress revision test in short mode.")
 	}
-	client := RunEtcd(t, nil)
+	var progressNotifyInterval time.Duration
+	client := RunEtcd(t, func(cfg *embed.Config) {
+		progressNotifyInterval = cfg.WatchProgressNotifyInterval
+	})
 	t.Log("Reducing log verbosity to INFO")
 	logrus.SetLevel(logrus.InfoLevel)
 	ctx := clientv3.WithRequireLeader(t.Context())
@@ -46,7 +50,7 @@ func TestProgressRevision(t *testing.T) {
 				if w.IsProgressNotify() {
 					return resp.Header.Revision, w.Header.Revision
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(progressNotifyInterval):
 				t.Fatal("no progress notification")
 			}
 		}
