@@ -34,7 +34,7 @@ func TestExpireWatcherExecutesCallbacks(t *testing.T) {
 	watcher.Add("/b", 2, now.Add(50*time.Millisecond))
 
 	var got []expiredEntry
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		select {
 		case evt := <-events:
 			got = append(got, evt)

@@ -123,16 +123,14 @@ func New(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (leaderEl
 		return false, nil, fmt.Errorf("t4 driver: open node: %w", err)
 	}
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		defer cancel()
 		<-ctx.Done()
 		logrus.Infof("Closing t4 node...")
 		if err := node.Close(); err != nil {
 			logrus.Errorf("Failed to close t4 node: %v", err)
 		}
-	}()
+	})
 
 	// t4 is shared-storage and supports multi-server clusters, so kubernetes
 	// components (apiserver, controller-manager) need leader election enabled.

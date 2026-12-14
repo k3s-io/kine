@@ -139,7 +139,7 @@ func configureConnectionPooling(connPoolConfig ConnectionPoolConfig, db *sql.DB,
 func openAndTest(connector driver.Connector) (*sql.DB, error) {
 	db := sql.OpenDB(connector)
 
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		if err := db.Ping(); err != nil {
 			db.Close()
 			return nil, err
@@ -177,15 +177,13 @@ func OpenDB(ctx context.Context, wg *sync.WaitGroup, driverName string, connecto
 		return nil, err
 	}
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		<-ctx.Done()
 		logrus.Infof("Closing database connections...")
 		if err := db.Close(); err != nil {
 			logrus.Errorf("Failed to close database: %v", err)
 		}
-	}()
+	})
 
 	configureConnectionPooling(connPoolConfig, db, driverName)
 

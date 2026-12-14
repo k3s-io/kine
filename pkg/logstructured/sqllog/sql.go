@@ -227,7 +227,7 @@ func (s *SQLLog) compactIter(compactRev, targetCompactRev int64) (int64, int64) 
 // Retrying a failed statement within the same transaction cannot help, as the transaction's read view is unchanged.
 func (s *SQLLog) compactRetry(compactRev int64, targetCompactRev int64) (compacted int64, current int64, err error) {
 	wait := strategy.Backoff(backoff.Linear(100 * time.Millisecond))
-	for retries := uint(0); retries < 20; retries++ {
+	for retries := range uint(20) {
 		compacted, current, err = s.compact(compactRev, targetCompactRev)
 		if err != nil && s.d.IsTxRetry(err) {
 			logrus.Debugf("COMPACT retriable transaction error (try=%d): %v", retries, err)
@@ -857,10 +857,7 @@ func scan(rows *sql.Rows, rev *int64, compact *int64, val, prev bool) (*server.E
 
 // safeCompactRev ensures that we never compact the most recent 1000 revisions.
 func safeCompactRev(targetCompactRev int64, currentRev int64, compactMinRetain int64) int64 {
-	safeRev := currentRev - compactMinRetain
-	if targetCompactRev < safeRev {
-		safeRev = targetCompactRev
-	}
+	safeRev := min(targetCompactRev, currentRev-compactMinRetain)
 	if safeRev < 0 {
 		safeRev = 0
 	}

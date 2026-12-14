@@ -168,9 +168,7 @@ func (e *KeyValue) Start(ctx context.Context) {
 	e.ctx = ctx
 	e.cancel = cancel
 
-	e.wg.Add(1)
-	go func() {
-		defer e.wg.Done()
+	e.wg.Go(func() {
 
 		for {
 			errch := make(chan error, 1)
@@ -208,7 +206,7 @@ func (e *KeyValue) Start(ctx context.Context) {
 
 			jitterSleep(time.Second)
 		}
-	}()
+	})
 }
 
 func (e *KeyValue) GetRevision(ctx context.Context, key string, revision int64, checkRevision bool) (jetstream.KeyValueEntry, error) {
