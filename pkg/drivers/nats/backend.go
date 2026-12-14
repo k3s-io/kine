@@ -64,6 +64,7 @@ type Backend struct {
 	l                *logrus.Logger
 	compactInterval  time.Duration
 	compactMinRetain int64
+	disableHealthKey bool
 	broadcaster      broadcaster.Broadcaster
 	ctx              context.Context
 }
@@ -116,11 +117,13 @@ func (b *Backend) Start(ctx context.Context) error {
 			return err
 		}
 
-		b.l.Infof("Creating health key...")
-		_, err := b.Create(ctx, server.HealthKey, []byte(server.HealthVal), 0)
-		if err != nil && err != server.ErrKeyExists {
-			b.l.Errorf("failed to create health key: %v", err)
-			return err
+		if !b.disableHealthKey {
+			b.l.Infof("Creating health key...")
+			_, err := b.Create(ctx, server.HealthKey, []byte(server.HealthVal), 0)
+			if err != nil && err != server.ErrKeyExists {
+				b.l.Errorf("failed to create health key: %v", err)
+				return err
+			}
 		}
 	}
 

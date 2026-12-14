@@ -52,6 +52,7 @@ type Config struct {
 	CompactTimeout        time.Duration
 	CompactMinRetain      int64
 	CompactBatchSize      int64
+	DisableHealthKey      bool
 	PollBatchSize         int64
 	PollInterval          time.Duration
 	LogFormat             string
@@ -100,6 +101,7 @@ func Listen(ctx context.Context, config Config) (etcd ETCDConfig, rerr error) {
 		CompactTimeout:        config.CompactTimeout,
 		CompactMinRetain:      config.CompactMinRetain,
 		CompactBatchSize:      config.CompactBatchSize,
+		DisableHealthKey:      config.DisableHealthKey,
 		PollBatchSize:         config.PollBatchSize,
 		PollInterval:          config.PollInterval,
 		PeerConfig:            config.PeerConfig,

@@ -24,6 +24,7 @@ func New(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (bool, se
 	return false, &Memory{
 		keys:     &btree.Map[string, []*entry]{},
 		notifyCh: make(chan int64, 1024),
+		cfg:      cfg,
 	}, nil
 }
 
@@ -63,6 +64,7 @@ type Memory struct {
 	polledRevision  int64
 	broadcaster     broadcaster.Broadcaster
 	ctx             context.Context
+	cfg             *drivers.Config
 
 	log  []*entry
 	keys *btree.Map[string, []*entry]
@@ -75,9 +77,11 @@ var _ server.Backend = &Memory{}
 
 func (m *Memory) Start(ctx context.Context) error {
 	m.currentRevision.Add(1) // revision 0 is "current", revision 1 is empty store, revision 2 is first write
-	// See https://github.com/kubernetes/kubernetes/blob/442a69c3bdf6fe8e525b05887e57d89db1e2f3a5/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L970
-	if _, err := m.Create(ctx, server.HealthKey, []byte(server.HealthVal), 0); err != nil {
-		logrus.Errorf("Failed to create health check key: %v", err)
+	if !m.cfg.DisableHealthKey {
+		// See https://github.com/kubernetes/kubernetes/blob/442a69c3bdf6fe8e525b05887e57d89db1e2f3a5/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L970
+		if _, err := m.Create(ctx, server.HealthKey, []byte(server.HealthVal), 0); err != nil {
+			logrus.Errorf("Failed to create health check key: %v", err)
+		}
 	}
 	m.ctx = ctx
 	go ttl.Run(ctx, m)
