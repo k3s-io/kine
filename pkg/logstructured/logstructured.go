@@ -132,6 +132,17 @@ func (l *LogStructured) Delete(ctx context.Context, key string, revision int64) 
 		logrus.Tracef("DELETE %s, rev=%d => rev=%d, kv=%v, deleted=%v, err=%v", key, revision, revRet, kvRet != nil, deletedRet, errRet)
 	}()
 
+	if revision == 0 {
+		rev, event, err := l.get(ctx, key, 0, false, true)
+		if err != nil {
+			return 0, nil, false, err
+		}
+		if event == nil {
+			return rev, nil, false, nil
+		}
+		revision = event.KV.ModRevision
+	}
+
 	deleteEvent := &server.Event{
 		Delete: true,
 		KV:     &server.KeyValue{Key: key},
@@ -147,10 +158,7 @@ func (l *LogStructured) Delete(ctx context.Context, key string, revision int64) 
 		if err != nil {
 			return 0, nil, false, err
 		}
-		if event == nil {
-			return rev, nil, true, nil
-		}
-		if event.Delete {
+		if event == nil || event.Delete {
 			return rev, nil, false, nil
 		}
 		return rev, event.KV, false, nil
@@ -256,6 +264,9 @@ func (l *LogStructured) Watch(ctx context.Context, revision int64) server.WatchR
 				} else {
 					wr.CompactRevision = compact
 				}
+			} else if err == server.ErrFutureRev {
+				// ignore ErrFutureRev, it is fine to watch from a future revision
+				err = nil
 			} else {
 				errc <- err
 			}

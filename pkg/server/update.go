@@ -7,24 +7,23 @@ import (
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 )
 
-func isUpdate(txn *etcdserverpb.TxnRequest) (int64, string, []byte, int64, bool) {
+func isUpdate(txn *etcdserverpb.TxnRequest) (int64, string, []byte, int64, bool, bool) {
 	if len(txn.Compare) == 1 &&
 		txn.Compare[0].Target == etcdserverpb.Compare_MOD &&
 		txn.Compare[0].Result == etcdserverpb.Compare_EQUAL &&
 		len(txn.Success) == 1 &&
-		txn.Success[0].GetRequestPut() != nil &&
-		len(txn.Failure) == 1 &&
-		txn.Failure[0].GetRequestRange() != nil {
+		txn.Success[0].GetRequestPut() != nil {
 		return txn.Compare[0].GetModRevision(),
 			string(txn.Compare[0].Key),
 			txn.Success[0].GetRequestPut().Value,
 			txn.Success[0].GetRequestPut().Lease,
+			(len(txn.Failure) == 1 && txn.Failure[0].GetRequestRange() != nil),
 			true
 	}
-	return 0, "", nil, 0, false
+	return 0, "", nil, 0, false, false
 }
 
-func (l *LimitedServer) update(ctx context.Context, revision int64, key string, value []byte, lease int64) (*etcdserverpb.TxnResponse, error) {
+func (l *LimitedServer) update(ctx context.Context, revision int64, key string, value []byte, lease int64, getOnFailure bool) (*etcdserverpb.TxnResponse, error) {
 	var (
 		kv  *KeyValue
 		rev int64
@@ -44,7 +43,7 @@ func (l *LimitedServer) update(ctx context.Context, revision int64, key string, 
 	}
 
 	if logrus.IsLevelEnabled(logrus.TraceLevel) {
-		logrus.Tracef("UPDATE key=%s, revision=%d, currentRev=%d", key, revision, rev)
+		logrus.Tracef("UPDATE key=%s, revision=%d, currentRev=%d, getOnFailure=%v", key, revision, rev, getOnFailure)
 	}
 
 	if err != nil {
@@ -66,7 +65,7 @@ func (l *LimitedServer) update(ctx context.Context, revision int64, key string, 
 				},
 			},
 		}
-	} else {
+	} else if getOnFailure {
 		kvs := toKVs(kv)
 		resp.Responses = []*etcdserverpb.ResponseOp{
 			{
