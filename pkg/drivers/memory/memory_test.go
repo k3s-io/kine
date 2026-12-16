@@ -62,7 +62,7 @@ func setupBackend(t *testing.T) (*Memory, context.Context) {
 	logrus.SetOutput(t.Output())
 	b := &Memory{
 		keys:     btree.NewMap[string, []*entry](0),
-		notifyCh: make(chan struct{}),
+		notifyCh: make(chan int64, 1024),
 		ctx:      t.Context(),
 	}
 	t.Cleanup(func() { logrus.SetOutput(os.Stdout) })

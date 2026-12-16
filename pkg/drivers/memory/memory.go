@@ -23,7 +23,7 @@ func New(ctx context.Context, wg *sync.WaitGroup, cfg *drivers.Config) (bool, se
 	logrus.Info("using in-memory backend")
 	return false, &Memory{
 		keys:     btree.NewMap[string, []*entry](0),
-		notifyCh: make(chan struct{}),
+		notifyCh: make(chan int64, 1024),
 	}, nil
 }
 
@@ -67,8 +67,7 @@ type Memory struct {
 	log  []*entry
 	keys *btree.Map[string, []*entry]
 
-	notifyMu sync.Mutex
-	notifyCh chan struct{}
+	notifyCh chan int64
 }
 
 // explicit interface check
@@ -119,28 +118,16 @@ func (m *Memory) appendEntry(e *entry) {
 		e.prev = hist[len(hist)-1]
 	}
 	m.keys.Set(e.key, append(hist, e))
-	m.broadcast()
+	m.broadcast(e.revision)
 }
 
-// broadcast wakes every goroutine currently blocked on getNotifyCh.
-// Implemented as close-and-replace rather than sync.Cond.Broadcast so that
-// waiters can select on ctx.Done() alongside the wake — sync.Cond.Wait()
-// can't be combined with context cancellation without a helper goroutine.
-func (m *Memory) broadcast() {
-	m.notifyMu.Lock()
-	close(m.notifyCh)
-	m.notifyCh = make(chan struct{})
-	m.notifyMu.Unlock()
-}
-
-// getNotifyCh returns a channel that will be closed on the next broadcast.
-// Watchers should grab it BEFORE scanning the log so they don't miss a
-// broadcast that fires while they're iterating.
-func (m *Memory) getNotifyCh() <-chan struct{} {
-	m.notifyMu.Lock()
-	ch := m.notifyCh
-	m.notifyMu.Unlock()
-	return ch
+// broadcast wakes the polling goroutine currently blocked on reading
+// a new revision from notifyCh.
+func (m *Memory) broadcast(rev int64) {
+	select {
+	case m.notifyCh <- rev:
+	default:
+	}
 }
 
 // latest returns the most recent entry for key, or nil if none exists.
@@ -475,10 +462,11 @@ func (m *Memory) startWatch() (chan server.EventBatch, error) {
 	go func() {
 		defer close(events)
 		for {
-			notifyCh := m.getNotifyCh()
-
 			select {
-			case <-notifyCh:
+			case rev := <-m.notifyCh:
+				if rev <= m.polledRevision {
+					continue
+				}
 			case <-m.ctx.Done():
 				return
 			}
