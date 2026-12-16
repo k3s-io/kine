@@ -1,5 +1,6 @@
 #!/bin/bash
 start-test() {
+    KINE_IMAGE=$IMAGE KINE_ENDPOINT="memory://" run-precompiled-tests
     KINE_IMAGE=$IMAGE KINE_ENDPOINT="memory://" run-apiserver-tests
     KINE_IMAGE=$IMAGE KINE_ENDPOINT="memory://" provision-kine
     local kine_url=$(cat $TEST_DIR/kine/*/metadata/url)
