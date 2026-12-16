@@ -262,7 +262,7 @@ build-precompiled-tests() {
 for DIR in $(find ./pkg -mindepth 1 -type d); do
     PKG=${DIR/.\/pkg\/}
     PKG=${PKG//\//-}
-    go test -c -o bin/$PKG.test $DIR
+    go test -c -o bin/$PKG.test -tags nats,kine_split_driver $DIR
   done
 }
 export -f build-precompiled-tests
