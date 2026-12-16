@@ -101,7 +101,7 @@ func (l *LogStructured) Create(ctx context.Context, key string, value []byte, le
 		return 0, server.NewErrSQLInsertFailed(err)
 	}
 	if rev == 0 {
-		_, event, err := l.get(ctx, key, 0, true, true)
+		readRev, event, err := l.get(ctx, key, 0, true, true)
 		if err != nil {
 			return 0, err
 		}
@@ -109,7 +109,11 @@ func (l *LogStructured) Create(ctx context.Context, key string, value []byte, le
 			return 0, server.NewErrSQLInsertFailed(errors.New("create wrote no row and key is absent"))
 		}
 		if !event.Delete {
-			return 0, server.ErrKeyExists
+			// Return the database's current revision from this read. Returning 0 would
+			// let adjustRevision substitute the cached current revision, which can
+			// trail rows from other kine servers. Callers read the existing key at
+			// the revision we return.
+			return readRev, server.ErrKeyExists
 		}
 		createEvent.PrevKV.ModRevision = event.KV.ModRevision
 		rev, err = l.log.Append(ctx, createEvent)
@@ -117,7 +121,13 @@ func (l *LogStructured) Create(ctx context.Context, key string, value []byte, le
 			return 0, server.NewErrSQLInsertFailed(err)
 		}
 		if rev == 0 {
-			return 0, server.ErrKeyExists
+			// The recreate lost to another writer, so read the database's current
+			// revision again.
+			readRev, _, err := l.get(ctx, key, 0, true, true)
+			if err != nil {
+				return 0, err
+			}
+			return readRev, server.ErrKeyExists
 		}
 	}
 	return rev, nil

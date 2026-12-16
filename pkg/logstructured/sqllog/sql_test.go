@@ -8,7 +8,51 @@ import (
 	"fmt"
 	"io"
 	"testing"
+
+	"github.com/k3s-io/kine/pkg/server"
 )
+
+// heldInsertDialect holds each Insert until the test sends it a revision.
+type heldInsertDialect struct {
+	server.Dialect
+	entered chan struct{}
+	release chan int64
+}
+
+func (d *heldInsertDialect) Insert(context.Context, string, bool, bool, int64, int64, []byte) (int64, error) {
+	d.entered <- struct{}{}
+	return <-d.release, nil
+}
+
+// TestAppendConcurrentCurrentRev checks that currentRev ends at the higher
+// revision whichever of two concurrent Appends finishes first.
+func TestAppendConcurrentCurrentRev(t *testing.T) {
+	for _, order := range [][]int64{{2, 3}, {3, 2}} {
+		d := &heldInsertDialect{entered: make(chan struct{}), release: make(chan int64)}
+		s := &SQLLog{d: d}
+		s.currentRev.Store(1)
+
+		done := make(chan error)
+		appendEvent := func() {
+			_, err := s.Append(t.Context(), &server.Event{})
+			done <- err
+		}
+		go appendEvent()
+		<-d.entered
+		go appendEvent()
+		<-d.entered
+
+		for _, rev := range order {
+			d.release <- rev
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if rev := s.currentRev.Load(); rev != 3 {
+			t.Errorf("finish order %v: currentRev is %d, want 3", order, rev)
+		}
+	}
+}
 
 func BenchmarkRowsToEvents(b *testing.B) {
 	tests := []struct {

@@ -527,6 +527,12 @@ func (s *SQLLog) startWatch() (chan server.EventBatch, error) {
 		go s.compactor(s.compactInterval + jitter)
 	}
 
+	// poll() raises currentRev only for rows after pollStart, so raise it to
+	// pollStart here. Otherwise CurrentRevision stays behind rows that other
+	// kine servers wrote before the watch started, until the poll loop reads a
+	// newer row.
+	s.advanceCurrentRev(pollStart)
+
 	c := make(chan server.EventBatch)
 	s.wg.Add(1)
 	go s.poll(c, pollStart)
@@ -676,7 +682,7 @@ func (s *SQLLog) poll(result chan server.EventBatch, pollStart int64) {
 		}
 
 		if saveLast {
-			s.currentRev.CompareAndSwap(pollRevision, rev)
+			s.advanceCurrentRev(rev)
 			pollRevision = rev
 			if len(sequential) > 0 {
 				result <- server.EventBatch{CurrentRev: pollRevision, Events: sequential}
@@ -742,7 +748,6 @@ func (s *SQLLog) Append(ctx context.Context, event *server.Event) (int64, error)
 		e.PrevKV = &server.KeyValue{}
 	}
 
-	currentRev := s.currentRev.Load()
 	rev, err := s.d.Insert(ctx, e.KV.Key,
 		e.Create,
 		e.Delete,
@@ -757,11 +762,19 @@ func (s *SQLLog) Append(ctx context.Context, event *server.Event) (int64, error)
 	// notify the polling loop of the new revision.
 	s.notifyRevision(rev)
 
-	// currentRev may have moved ahead due to other inserts between when Insert returned
-	// and now; ensure that we don't roll it back if it has changed elsewhere.
-	s.currentRev.CompareAndSwap(currentRev, rev)
+	s.advanceCurrentRev(rev)
 
 	return rev, nil
+}
+
+// advanceCurrentRev raises currentRev to rev but never lowers it.
+func (s *SQLLog) advanceCurrentRev(rev int64) {
+	for {
+		current := s.currentRev.Load()
+		if current >= rev || s.currentRev.CompareAndSwap(current, rev) {
+			return
+		}
+	}
 }
 
 type row struct {

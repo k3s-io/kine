@@ -86,3 +86,38 @@ func TestRecreateReturnsAppendRevision(t *testing.T) {
 		t.Fatalf("recreate returned revision %d, error %v; want revision 11", rev, err)
 	}
 }
+
+// staleCacheLog models a create that conflicts with a row from another kine
+// server. The database is at revision 13, but the cached current revision is
+// still 12.
+type staleCacheLog struct {
+	Log
+	event *server.Event
+}
+
+func (l *staleCacheLog) Append(context.Context, *server.Event) (int64, error) {
+	return 0, nil
+}
+
+func (l *staleCacheLog) List(context.Context, string, string, int64, int64, bool, bool) (server.EventBatch, error) {
+	return server.EventBatch{CurrentRev: 13, Events: []*server.Event{l.event}}, nil
+}
+
+func (l *staleCacheLog) CurrentRevision(context.Context) (int64, error) {
+	return 12, nil
+}
+
+func TestCreateConflictReturnsReadRevision(t *testing.T) {
+	for name, deleted := range map[string]bool{"existing key": false, "failed recreate": true} {
+		t.Run(name, func(t *testing.T) {
+			l := New(&staleCacheLog{event: &server.Event{
+				Delete: deleted,
+				KV:     &server.KeyValue{Key: "/key", ModRevision: 13},
+			}})
+			rev, err := l.Create(t.Context(), "/key", []byte("value"), 0)
+			if err != server.ErrKeyExists || rev != 13 {
+				t.Fatalf("create returned revision %d, error %v; want revision 13, ErrKeyExists", rev, err)
+			}
+		})
+	}
+}
