@@ -135,7 +135,7 @@ func (s *SQLLog) compactor(interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	compactRev, _ := s.CompactRevision(s.ctx)
-	targetCompactRev, _ := s.CurrentRevision(s.ctx)
+	targetCompactRev, _ := s.CurrentRevision(s.ctx, true)
 
 	for {
 		select {
@@ -320,19 +320,20 @@ func (s *SQLLog) postCompact() error {
 	return s.d.PostCompact(s.ctx)
 }
 
-func (s *SQLLog) CurrentRevision(ctx context.Context) (int64, error) {
-	currRev := s.currentRev.Load()
-	if currRev != 0 {
-		return currRev, nil
+func (s *SQLLog) CurrentRevision(ctx context.Context, cached bool) (int64, error) {
+	if cached {
+		rev := s.currentRev.Load()
+		if rev != 0 {
+			return rev, nil
+		}
 	}
-	lastRev, err := s.d.CurrentRevision(ctx)
+	rev, err := s.d.CurrentRevision(ctx)
 	if err != nil {
-		return lastRev, err
+		return 0, err
 	}
-	if s.currentRev.CompareAndSwap(currRev, lastRev) {
-		return lastRev, nil
-	}
-	return s.currentRev.Load(), nil
+	s.notifyRevision(rev)
+
+	return rev, nil
 }
 
 func (s *SQLLog) CompactRevision(ctx context.Context) (int64, error) {
@@ -709,6 +710,7 @@ func (s *SQLLog) checkRevision(ctx context.Context, revision, compact, current i
 }
 
 func (s *SQLLog) notifyRevision(revision int64) {
+	s.advanceCurrentRev(revision)
 	select {
 	case s.notify <- revision:
 	default:
@@ -761,8 +763,6 @@ func (s *SQLLog) Append(ctx context.Context, event *server.Event) (int64, error)
 
 	// notify the polling loop of the new revision.
 	s.notifyRevision(rev)
-
-	s.advanceCurrentRev(rev)
 
 	return rev, nil
 }
@@ -885,7 +885,7 @@ func (s *SQLLog) DbSize(ctx context.Context) (int64, error) {
 }
 
 func (s *SQLLog) Compact(ctx context.Context, targetCompactRev int64) (int64, error) {
-	currentRev, _ := s.CurrentRevision(ctx)
+	currentRev, _ := s.CurrentRevision(ctx, true)
 	if targetCompactRev > currentRev {
 		return 0, server.ErrFutureRev
 	}
@@ -896,7 +896,7 @@ func (s *SQLLog) Compact(ctx context.Context, targetCompactRev int64) (int64, er
 	// manual compact is a no-op unless automatic compaction is disabled
 	if s.compactInterval <= 0 {
 		s.compactIter(compactRev, targetCompactRev)
-		return s.CurrentRevision(ctx)
+		return s.CurrentRevision(ctx, true)
 	}
 	return currentRev, nil
 }

@@ -13,7 +13,7 @@ import (
 type Log interface {
 	Start(ctx context.Context) error
 	CompactRevision(ctx context.Context) (int64, error)
-	CurrentRevision(ctx context.Context) (int64, error)
+	CurrentRevision(ctx context.Context, cached bool) (int64, error)
 	List(ctx context.Context, key, end string, limit, revision int64, includeDeletes, keysOnly bool) (server.EventBatch, error)
 	ListStream(ctx context.Context, key, end string, limit, revision int64, includeDeletes, keysOnly bool) server.ListResult
 	Count(ctx context.Context, key, end string, revision int64) (int64, int64, error)
@@ -75,7 +75,7 @@ func (l *LogStructured) adjustRevision(ctx context.Context, rev *int64) {
 		return
 	}
 
-	if newRev, err := l.log.CurrentRevision(ctx); err == nil {
+	if newRev, err := l.log.CurrentRevision(ctx, false); err == nil {
 		*rev = newRev
 	}
 }
@@ -101,7 +101,7 @@ func (l *LogStructured) Create(ctx context.Context, key string, value []byte, le
 		return 0, server.NewErrSQLInsertFailed(err)
 	}
 	if rev == 0 {
-		readRev, event, err := l.get(ctx, key, 0, true, true)
+		_, event, err := l.get(ctx, key, 0, true, true)
 		if err != nil {
 			return 0, err
 		}
@@ -109,11 +109,7 @@ func (l *LogStructured) Create(ctx context.Context, key string, value []byte, le
 			return 0, server.NewErrSQLInsertFailed(errors.New("create wrote no row and key is absent"))
 		}
 		if !event.Delete {
-			// Return the database's current revision from this read. Returning 0 would
-			// let adjustRevision substitute the cached current revision, which can
-			// trail rows from other kine servers. Callers read the existing key at
-			// the revision we return.
-			return readRev, server.ErrKeyExists
+			return 0, server.ErrKeyExists
 		}
 		createEvent.PrevKV.ModRevision = event.KV.ModRevision
 		rev, err = l.log.Append(ctx, createEvent)
@@ -121,13 +117,7 @@ func (l *LogStructured) Create(ctx context.Context, key string, value []byte, le
 			return 0, server.NewErrSQLInsertFailed(err)
 		}
 		if rev == 0 {
-			// The recreate lost to another writer, so read the database's current
-			// revision again.
-			readRev, _, err := l.get(ctx, key, 0, true, true)
-			if err != nil {
-				return 0, err
-			}
-			return readRev, server.ErrKeyExists
+			return 0, server.ErrKeyExists
 		}
 	}
 	return rev, nil
@@ -297,7 +287,7 @@ func (l *LogStructured) DbSize(ctx context.Context) (int64, error) {
 }
 
 func (l *LogStructured) CurrentRevision(ctx context.Context) (int64, error) {
-	return l.log.CurrentRevision(ctx)
+	return l.log.CurrentRevision(ctx, true)
 }
 
 func (l *LogStructured) Compact(ctx context.Context, revision int64) (int64, error) {
