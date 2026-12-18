@@ -1,7 +1,6 @@
 package broadcaster
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -10,8 +9,7 @@ import (
 )
 
 func TestWatchConnectFailureClosesChannel(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	b := &Broadcaster{}
 	failing := func() (chan server.EventBatch, error) {

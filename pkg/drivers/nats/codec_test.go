@@ -140,9 +140,7 @@ func TestValueCodecConcurrentDecode(t *testing.T) {
 	codec := &valueCodec{}
 
 	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range iterations {
 				var decoded bytes.Buffer
 				if err := codec.Decode(bytes.NewReader(compressed), &decoded); err != nil {
@@ -154,7 +152,7 @@ func TestValueCodecConcurrentDecode(t *testing.T) {
 					return
 				}
 			}
-		}()
+		})
 	}
 
 	wg.Wait()

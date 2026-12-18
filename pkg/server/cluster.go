@@ -52,8 +52,8 @@ func authorityURL(ctx context.Context, scheme string) string {
 		if len(authList) > 0 {
 			authority = authList[0]
 			// etcd v3.5 encodes the endpoint address list as "#initially=[ADDRESS1;ADDRESS2]"
-			if strings.HasPrefix(authority, "#initially=[") {
-				authority = strings.TrimPrefix(authority, "#initially=[")
+			if after, ok := strings.CutPrefix(authority, "#initially=["); ok {
+				authority = after
 				authority = strings.TrimSuffix(authority, "]")
 				authority = strings.ReplaceAll(authority, ";", ",")
 				return authority

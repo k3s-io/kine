@@ -65,7 +65,7 @@ func (*keyCodec) Encode(key string) (string, error) {
 		parts = append(parts, noRootPrefix)
 	}
 
-	for _, part := range strings.Split(key, "/") {
+	for part := range strings.SplitSeq(key, "/") {
 		if part == "" {
 			part = "/"
 		}
@@ -87,7 +87,7 @@ func (*keyCodec) Decode(key string) (keyString, error) {
 
 	hasRootPrefix := !strings.HasPrefix(key, noRootPrefix)
 
-	for _, s := range strings.Split(key, ".") {
+	for s := range strings.SplitSeq(key, ".") {
 		// Skip meta prefix. It represents the absence
 		// of a leading '/'
 		if s == noRootPrefix {
