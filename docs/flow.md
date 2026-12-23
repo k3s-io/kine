@@ -1,6 +1,6 @@
 ### Overview
 
-Kine implements naieve multi-version concurrency control on top of a traditional SQL database.
+Kine implements naive multi-version concurrency control on top of a traditional SQL database.
 It stores all information in a single table; each row stores the revision, key, current value,
 previous value, previous revision for this key, and flags indicating if the key was created or
 deleted.
@@ -14,7 +14,7 @@ conflicting event that would lag behind the current revision and cause potential
 
 The heart of Kine is a long-running polling goroutine that watches for new rows to be inserted
 into the database. New rows are converted to events, sent through an unbuffered broadcaster for
-fan-out, and from there go through a sequnce of buffered channels for filtering by prefix and
+fan-out, and from there go through a sequence of buffered channels for filtering by prefix and
 revision, and grouping into GRPC responses.
 
 Create, Update, and Delete operations wake the polling goroutine to immediately alert it that
@@ -24,7 +24,7 @@ Range (Get/List) operations directly query the database without interacting with
 goroutine.
 
 Database compaction (pruning of deleted or replaced keys) is handled internally by Kine;
-compaction requests via GRPC are acknowleged but not acted upon.
+compaction requests via GRPC are acknowledged but not acted upon.
 
 Lease/TTL is handled by a simple goroutine that watches all events, and places into a work
 queue future removal of any keys that have a TTL. The TTL is checked again when the item is
