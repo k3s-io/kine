@@ -55,14 +55,27 @@ func (l *LimitedServer) list(ctx context.Context, r *etcdserverpb.RangeRequest) 
 			revision = currentRev
 		}
 
-		countRev, count, err = l.backend.Count(ctx, key, end, revision)
-		logrus.Tracef("LIST COUNT key=%s, end=%s, revision=%d, currentRev=%d count=%d", key, end, revision, currentRev, count)
-		if err != nil {
-			return nil, err
+		// Only the first page of a paginated list needs to count the keys in the range;
+		// the count of the keys remaining after each page is carried over to the next.
+		// A carried count that does not account for the keys just listed is not used.
+		page := pageKey{key: key, end: end, revision: revision}
+		if carried, ok := l.pageCounts.get(page); ok && !r.CountOnly && carried > r.Limit {
+			count = carried
+		} else {
+			countRev, count, err = l.backend.Count(ctx, key, end, revision)
+			if err != nil {
+				return nil, err
+			}
 		}
+		logrus.Tracef("LIST COUNT key=%s, end=%s, revision=%d, currentRev=%d count=%d", key, end, revision, currentRev, count)
 		// Only use revision from Count if List was skipped.
 		if r.CountOnly {
 			currentRev = countRev
+		}
+		// The next page starts immediately after the last key of this page.
+		if more {
+			page.key = kvs[len(kvs)-1].Key + "\x00"
+			l.pageCounts.put(page, count-int64(len(kvs)))
 		}
 	}
 
