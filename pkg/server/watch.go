@@ -96,6 +96,9 @@ func (s *server) Send(watchId, revision, compactRevision int64, events []*mvccpb
 	} else if watchId != invalidWatchID && canceled {
 		// Watch deleted, stop tracking
 		delete(s.maxRev, watchId)
+	} else if _, ok := s.maxRev[watchId]; watchId != invalidWatchID && !ok {
+		// Nothing may follow the cancel response, the etcd client can panic.
+		return nil
 	} else {
 		hasEvents := len(events) > 0
 		// Track max revisions
