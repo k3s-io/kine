@@ -27,6 +27,7 @@ type fakeBackend struct {
 	watchStarted chan struct{}
 	events       chan server.EventBatch
 	errs         chan error
+	onDelete     func()
 }
 
 func (f *fakeBackend) List(ctx context.Context, key, end string, limit, revision int64, keysOnly bool) (int64, []*server.KeyValue, error) {
@@ -42,6 +43,11 @@ func (f *fakeBackend) Watch(ctx context.Context, revision int64) server.WatchRes
 	f.watchRev.Store(revision)
 	close(f.watchStarted)
 	return server.WatchResult{Eventc: f.events, Errorc: f.errs}
+}
+
+func (f *fakeBackend) Delete(ctx context.Context, key string, revision int64) (int64, *server.KeyValue, bool, error) {
+	f.onDelete()
+	return 0, nil, false, nil
 }
 
 func newFakeBackend(listFailures int32) *fakeBackend {
@@ -151,5 +157,26 @@ func TestHandleDoesNotRaceWithSave(t *testing.T) {
 		queue.Add("/k")
 		handle(t.Context(), nil, &mu, queue, store)
 		<-done
+	}
+}
+
+// TestHandleKeepsEntryUpdatedDuringDelete verifies that handle does not forget
+// the lease of a key which was updated during the delete.
+func TestHandleKeepsEntryUpdatedDuringDelete(t *testing.T) {
+	var mu sync.RWMutex
+	store := map[string]*entry{}
+	queue := workqueue.NewTypedDelayingQueue[string]()
+	defer queue.ShutDown()
+
+	save(&mu, store, &server.KeyValue{Key: "/k", ModRevision: 1, Lease: 0})
+	queue.Add("/k")
+
+	b := &fakeBackend{onDelete: func() {
+		save(&mu, store, &server.KeyValue{Key: "/k", ModRevision: 2, Lease: 60})
+	}}
+	handle(t.Context(), b, &mu, queue, store)
+
+	if e, ok := store["/k"]; !ok || e.modRevision != 2 {
+		t.Fatalf("entry after delete: got %+v, want modRevision 2", e)
 	}
 }

@@ -165,7 +165,10 @@ func handle(ctx context.Context, b server.Backend, mu *sync.RWMutex, queue workq
 
 	mu.Lock()
 	defer mu.Unlock()
-	delete(store, key)
+	// Delete only if not modified.
+	if store[key] == e {
+		delete(store, key)
+	}
 	return true
 }
 
