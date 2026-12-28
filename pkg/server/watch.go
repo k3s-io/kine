@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -279,7 +280,10 @@ func (w *watcher) watch(ctx context.Context, key, end string, id, startRevision 
 		// Block on initial read from events or progress channel
 		select {
 		case batch = <-wr.Eventc:
-			// got events; read additional queued events from the channel and add to batch
+			// Read additional queued events from the channel and add to the batch.
+			// Events are shared with other watches, clip them so the first append below
+			// copies instead of writing into the shared array.
+			batch.Events = slices.Clip(batch.Events)
 			inner := true
 			for inner {
 				select {
