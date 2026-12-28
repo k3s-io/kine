@@ -165,7 +165,10 @@ func handle(ctx context.Context, b server.Backend, mu *sync.RWMutex, queue workq
 
 	mu.Lock()
 	defer mu.Unlock()
-	delete(store, key)
+	// Delete only if not modified.
+	if store[key] == e {
+		delete(store, key)
+	}
 	return true
 }
 
@@ -179,14 +182,10 @@ func save(mu *sync.RWMutex, store map[string]*entry, kv *server.KeyValue) time.D
 	mu.Lock()
 	defer mu.Unlock()
 	expires := time.Duration(kv.Lease) * time.Second
-	if e, ok := store[kv.Key]; ok {
-		// A retried seed may see the same revision again; keep the
-		// original deadline instead of extending the lease.
-		if kv.ModRevision != e.modRevision {
-			e.modRevision = kv.ModRevision
-			e.expiredAt = time.Now().Add(expires)
-		}
-	} else {
+	// A retried seed may see the same revision again; keep the
+	// original deadline instead of extending the lease.
+	// Entry fields are read outside of the lock: replace, do not modify.
+	if e, ok := store[kv.Key]; !ok || kv.ModRevision != e.modRevision {
 		store[kv.Key] = &entry{
 			modRevision: kv.ModRevision,
 			expiredAt:   time.Now().Add(expires),
