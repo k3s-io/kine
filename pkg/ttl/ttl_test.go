@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/client-go/util/workqueue"
+
 	"github.com/k3s-io/kine/pkg/server"
 )
 
@@ -128,5 +130,26 @@ func TestSaveKeepsDeadlineOnSameRevision(t *testing.T) {
 	save(&mu, store, &server.KeyValue{Key: "/k", ModRevision: 11, Lease: 60})
 	if got := store["/k"].expiredAt; got.Equal(first) {
 		t.Fatal("deadline not updated on newer modRevision")
+	}
+}
+
+// TestHandleDoesNotRaceWithSave runs handle while save updates the same entry.
+func TestHandleDoesNotRaceWithSave(t *testing.T) {
+	var mu sync.RWMutex
+	store := map[string]*entry{}
+	queue := workqueue.NewTypedDelayingQueue[string]()
+	defer queue.ShutDown()
+
+	save(&mu, store, &server.KeyValue{Key: "/k", ModRevision: 1, Lease: 60})
+
+	for rev := int64(2); rev < 100; rev++ {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			save(&mu, store, &server.KeyValue{Key: "/k", ModRevision: rev, Lease: 60})
+		}()
+		queue.Add("/k")
+		handle(t.Context(), nil, &mu, queue, store)
+		<-done
 	}
 }
