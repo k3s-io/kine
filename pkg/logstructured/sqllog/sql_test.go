@@ -54,6 +54,26 @@ func TestAppendConcurrentCurrentRev(t *testing.T) {
 	}
 }
 
+// TestRowsToEventsRowsErr checks that a driver error after Next stops is
+// returned. Next is false for that failure and for a normal end of rows.
+func TestRowsToEventsRowsErr(t *testing.T) {
+	readErr := errors.New("read failed")
+	db := sql.OpenDB(&rowsErrDB{err: readErr})
+	t.Cleanup(func() { _ = db.Close() })
+
+	rows, err := db.QueryContext(t.Context(), "list", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, _, err := RowsToEvents(rows, true, false)
+	if !errors.Is(err, readErr) {
+		t.Fatalf("RowsToEvents error = %v, want %v", err, readErr)
+	}
+	if len(batch.Events) != 1 {
+		t.Fatalf("events = %d, want the row scanned before the read failed", len(batch.Events))
+	}
+}
+
 func BenchmarkRowsToEvents(b *testing.B) {
 	tests := []struct {
 		name string
@@ -174,6 +194,42 @@ func (d *dummyDB) Next(dest []driver.Value) error {
 	}
 	for i := range len(dest) {
 		dest[i] = d.rows[d.scans][i]
+	}
+	d.scans++
+	return nil
+}
+
+// rowsErrDB returns one list row, then a driver error from Next.
+type rowsErrDB struct {
+	err   error
+	scans int
+}
+
+func (d *rowsErrDB) Connect(context.Context) (driver.Conn, error) { return d, nil }
+func (d *rowsErrDB) Driver() driver.Driver                        { return d }
+func (d *rowsErrDB) Open(string) (driver.Conn, error)             { return d, nil }
+func (d *rowsErrDB) Prepare(string) (driver.Stmt, error)          { return d, nil }
+func (d *rowsErrDB) Close() error                                 { return nil }
+func (d *rowsErrDB) Begin() (driver.Tx, error)                    { return nil, errors.New("not implemented") }
+func (d *rowsErrDB) NumInput() int                                { return -1 }
+func (d *rowsErrDB) Exec([]driver.Value) (driver.Result, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (d *rowsErrDB) Query([]driver.Value) (driver.Rows, error) {
+	d.scans = 0
+	return d, nil
+}
+
+func (d *rowsErrDB) Columns() []string { return make([]string, 10) }
+
+func (d *rowsErrDB) Next(dest []driver.Value) error {
+	if d.scans > 0 {
+		return d.err
+	}
+	row := []any{int64(3), int64(1), int64(2), "/registry/x", false, false, int64(2), int64(1), int64(0), []byte("v")}
+	for i := range dest {
+		dest[i] = row[i]
 	}
 	d.scans++
 	return nil
