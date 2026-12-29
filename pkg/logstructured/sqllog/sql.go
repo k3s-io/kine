@@ -502,6 +502,11 @@ func RowsToEvents(rows *sql.Rows, val, prev bool) (server.EventBatch, int64, err
 			batch.Events = append(batch.Events, event)
 		}
 	}
+	// A failed query makes Next return false, same as the last row.
+	// Without this, List and After treat the short batch as complete.
+	if err := rows.Err(); err != nil {
+		return batch, 0, err
+	}
 	return batch, compact, nil
 }
 
