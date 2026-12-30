@@ -56,38 +56,40 @@ func (*keyCodec) Encode(key string) (string, error) {
 	// Trim leading slashes
 	key = strings.TrimPrefix(key, "/")
 
-	var parts []string
+	var enc strings.Builder
+	// Base58 makes each part at most 138% as long.
+	enc.Grow(len(noRootPrefix) + len(key)*138/100 + strings.Count(key, "/") + 2)
 
 	// Differentiate between key foo and /foo
 	// foo -> meta.base58(foo)
 	// /foo -> base58(foo)
 	if !hasRootPrefix {
-		parts = append(parts, noRootPrefix)
+		enc.WriteString(noRootPrefix)
 	}
 
-	for _, part := range strings.Split(key, "/") {
+	for part := range strings.SplitSeq(key, "/") {
 		if part == "" {
 			part = "/"
 		}
 
-		parts = append(parts, base58.Encode([]byte(part), keyAlphabet))
+		if enc.Len() > 0 {
+			enc.WriteByte('.')
+		}
+		enc.WriteString(base58.Encode([]byte(part), keyAlphabet))
 	}
 
-	if len(parts) == 0 {
-		return "", jetstream.ErrInvalidKey
-	}
-
-	enc := strings.Join(parts, ".")
-
-	return enc, nil
+	return enc.String(), nil
 }
 
 func (*keyCodec) Decode(key string) (keyString, error) {
-	var parts []string
-
 	hasRootPrefix := !strings.HasPrefix(key, noRootPrefix)
 
-	for _, s := range strings.Split(key, ".") {
+	var dk strings.Builder
+	// Base58 makes each part at least 138% as long, so this is enough.
+	dk.Grow(len(key))
+
+	parts := 0
+	for s := range strings.SplitSeq(key, ".") {
 		// Skip meta prefix. It represents the absence
 		// of a leading '/'
 		if s == noRootPrefix {
@@ -99,24 +101,21 @@ func (*keyCodec) Decode(key string) (keyString, error) {
 			return "", err
 		}
 
-		part := string(decodedPart)
-		if part == "/" {
-			part = ""
+		if parts > 0 || hasRootPrefix {
+			dk.WriteByte('/')
 		}
+		parts++
 
-		parts = append(parts, part)
+		if string(decodedPart) != "/" {
+			dk.Write(decodedPart)
+		}
 	}
 
-	if len(parts) == 0 {
+	if parts == 0 {
 		return "", jetstream.ErrInvalidKey
 	}
 
-	dk := strings.Join(parts, "/")
-	if hasRootPrefix {
-		dk = fmt.Sprintf("/%s", dk)
-	}
-
-	return keyString(dk), nil
+	return keyString(dk.String()), nil
 }
 
 type keyString string
