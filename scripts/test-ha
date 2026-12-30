@@ -1,0 +1,60 @@
+#!/bin/bash
+# Fault tests of two kine servers on one PostgreSQL: clients fight for a
+# lock while the servers, the clients and the way to the database are
+# broken. Needs docker; starts only its own containers, kine-ha-<run>-*, and
+# removes them at the end, also after a failure. The arguments go to go test:
+#
+#   ./scripts/test-ha                               # everything, once
+#   ./scripts/test-ha -run TestKillHolderKine -count=10
+#
+# KINE_HA_BIN is a kine binary to test in place of the tree; KINE_HA_OLD is
+# the binary of the old release, which is downloaded when it is not given.
+# KINE_HA_PEER is a kine binary of another version of the locks, run as the
+# first of the two servers.
+set -e
+cd $(dirname $0)/..
+
+unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+
+export KINE_HA_RUN=${KINE_HA_RUN:-$$}
+RUN_DIR=/tmp/kine-ha/$KINE_HA_RUN
+
+cleanup() {
+    # what a run that was cut short has left: its kine processes run from
+    # the directory of the run, its containers carry the label of the run
+    pkill -9 -f "^$RUN_DIR/" 2>/dev/null || true
+    local left=$(docker ps -aq --filter label=kine-ha-run=$KINE_HA_RUN)
+    if [ -n "$left" ]; then
+        docker rm -f -v $left >/dev/null
+    fi
+    docker network rm kine-ha-$KINE_HA_RUN-net >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+mkdir -p $RUN_DIR
+if [ -z "$KINE_HA_BIN" ]; then
+    echo Building Kine
+    go build -o $RUN_DIR/kine .
+    export KINE_HA_BIN=$RUN_DIR/kine
+fi
+
+# the old release for the mixed run: a Linux binary, run in a container
+OLD_VERSION=v0.16.10
+if [ -z "$KINE_HA_OLD" ]; then
+    case $(docker version --format '{{.Server.Arch}}') in
+        arm64|aarch64) OLD_ARCH=arm64 OLD_SUM=ca480d0f9b258158441bf54871190fd31a07ec6f784575f269a8beb3d7e892a5 ;;
+        amd64|x86_64) OLD_ARCH=amd64 OLD_SUM=bb82b8fe345adc8d8a7c720608356c5b62a00d040b7733ac8dd18eed69ab4519 ;;
+        *) echo "no old kine for this docker"; exit 1 ;;
+    esac
+    OLD_DIR=${KINE_HA_OLD_DIR:-/tmp/kine-ha/old}
+    export KINE_HA_OLD=$OLD_DIR/kine-$OLD_ARCH-nocgo
+    if ! echo "$OLD_SUM  $KINE_HA_OLD" | shasum -a 256 -c - >/dev/null 2>&1; then
+        echo Downloading Kine $OLD_VERSION
+        mkdir -p $OLD_DIR
+        curl -fsSL -o $KINE_HA_OLD https://github.com/k3s-io/kine/releases/download/$OLD_VERSION/kine-$OLD_ARCH-nocgo
+        echo "$OLD_SUM  $KINE_HA_OLD" | shasum -a 256 -c -
+    fi
+    chmod +x $KINE_HA_OLD
+fi
+
+go test -tags ha -count=1 -timeout 120m "$@" ./tests/ha/...
