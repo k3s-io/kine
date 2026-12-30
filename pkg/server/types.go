@@ -46,6 +46,18 @@ type Backend interface {
 	Compact(ctx context.Context, revision int64) (int64, error)
 }
 
+// RevisionWaiter is implemented by a backend that hands out events strictly
+// in the order of revisions. No event at or below the settled revision can
+// still appear.
+type RevisionWaiter interface {
+	// WaitSettled returns when the settled revision has reached rev.
+	WaitSettled(ctx context.Context, rev int64) error
+	SettledRevision(ctx context.Context) (int64, error)
+	// StoredRevision reads the highest revision from the storage itself: a
+	// row written through another server a moment ago is in it.
+	StoredRevision(ctx context.Context) (int64, error)
+}
+
 type Dialect interface {
 	ListCurrent(ctx context.Context, key, end string, limit int64, includeDeleted, keysOnly bool) (*sql.Rows, error)
 	List(ctx context.Context, key, end string, limit, revision int64, includeDeleted, keysOnly bool) (*sql.Rows, error)

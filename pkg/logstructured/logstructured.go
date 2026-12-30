@@ -23,6 +23,7 @@ type Log interface {
 	DbSize(ctx context.Context) (int64, error)
 	Compact(ctx context.Context, revision int64) (int64, error)
 	HealthKey() bool
+	server.RevisionWaiter
 }
 
 type LogStructured struct {
@@ -243,16 +244,8 @@ func (l *LogStructured) Watch(ctx context.Context, revision int64) server.WatchR
 		revision--
 	}
 
-	var batch server.EventBatch
-	var err error
-
-	if revision == 0 {
-		wr.CurrentRevision, err = l.CurrentRevision(ctx)
-		batch.CurrentRev = wr.CurrentRevision
-	} else {
-		batch, err = l.log.After(ctx, "", "", revision, 0)
-		wr.CurrentRevision = batch.CurrentRev
-	}
+	batch, err := l.catchUp(ctx, revision)
+	wr.CurrentRevision = batch.CurrentRev
 
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
@@ -278,7 +271,8 @@ func (l *LogStructured) Watch(ctx context.Context, revision int64) server.WatchR
 
 	result <- batch
 
-	rev := wr.CurrentRevision
+	// A watch that starts above the border of the catch-up wants nothing below its start.
+	rev := max(wr.CurrentRevision, revision)
 	go func() {
 		defer cancel()
 		defer close(result)
@@ -294,6 +288,43 @@ func (l *LogStructured) Watch(ctx context.Context, revision int64) server.WatchR
 	}()
 
 	return wr
+}
+
+// catchUp returns the events after revision that the stream will not bring,
+// and in CurrentRev the revision the stream goes on from. The caller has
+// subscribed to the stream already.
+func (l *LogStructured) catchUp(ctx context.Context, revision int64) (server.EventBatch, error) {
+	// The revision is read from the database: the poll loop may not have seen
+	// the last row of another server yet.
+	if revision == 0 {
+		rev, err := l.log.CurrentRevision(ctx, false)
+		return server.EventBatch{CurrentRev: rev}, err
+	}
+	// Up to the settled revision the database has every row; everything above
+	// it comes by the stream. Rows above it that the database shows already
+	// would arrive twice, and ahead of a lower revision that commits late.
+	settled, err := l.log.SettledRevision(ctx)
+	if err != nil {
+		return server.EventBatch{CurrentRev: settled}, err
+	}
+	batch, err := l.log.After(ctx, "", "", revision, 0)
+	for len(batch.Events) > 0 && batch.Events[len(batch.Events)-1].KV.ModRevision > settled {
+		batch.Events = batch.Events[:len(batch.Events)-1]
+	}
+	batch.CurrentRev = settled
+	return batch, err
+}
+
+func (l *LogStructured) WaitSettled(ctx context.Context, rev int64) error {
+	return l.log.WaitSettled(ctx, rev)
+}
+
+func (l *LogStructured) SettledRevision(ctx context.Context) (int64, error) {
+	return l.log.SettledRevision(ctx)
+}
+
+func (l *LogStructured) StoredRevision(ctx context.Context) (int64, error) {
+	return l.log.StoredRevision(ctx)
 }
 
 func (l *LogStructured) DbSize(ctx context.Context) (int64, error) {
