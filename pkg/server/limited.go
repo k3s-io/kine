@@ -51,6 +51,9 @@ func (l *LimitedServer) Txn(ctx context.Context, txn *etcdserverpb.TxnRequest) (
 	if ver, value, ok := isCompact(txn); ok {
 		return l.compact(ctx, ver, value)
 	}
+	if t, ok := parseSingleKeyTxn(txn); ok {
+		return l.singleKeyTxn(ctx, t)
+	}
 	return nil, ErrNotSupported
 }
 
