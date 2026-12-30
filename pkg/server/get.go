@@ -27,7 +27,7 @@ func (l *LimitedServer) get(ctx context.Context, r *etcdserverpb.RangeRequest) (
 		Header: &etcdserverpb.ResponseHeader{Revision: rev},
 	}
 	if kv != nil {
-		resp.Kvs = []*KeyValue{kv}
+		resp.Kvs = pruneByRevision([]*KeyValue{kv}, r.MaxCreateRevision)
 		resp.Count = 1
 	}
 	return resp, err

@@ -10,6 +10,7 @@ import (
 type LimitedServer struct {
 	notifyInterval time.Duration
 	backend        Backend
+	waiter         RevisionWaiter // nil when the backend does not order its revisions
 	lessor         Lessor
 	scheme         string
 }

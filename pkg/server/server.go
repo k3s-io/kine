@@ -24,12 +24,18 @@ type KVServerBridge struct {
 }
 
 func New(backend Backend, lessor Lessor, scheme string, notifyInterval time.Duration, emulatedETCDVersion string) *KVServerBridge {
+	// only a backend that hands out events in the order of revisions has it
+	var waiter RevisionWaiter
+	if ordered, ok := backend.(RevisionWaiter); ok {
+		waiter = ordered
+	}
 	return &KVServerBridge{
 		emulatedETCDVersion: emulatedETCDVersion,
 		lessor:              lessor,
 		limited: &LimitedServer{
 			notifyInterval: notifyInterval,
 			backend:        backend,
+			waiter:         waiter,
 			lessor:         lessor,
 			scheme:         scheme,
 		},
