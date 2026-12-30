@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"go.etcd.io/etcd/client/v3/kubernetes"
+	"go.etcd.io/etcd/server/v3/embed"
 )
 
 func TestPostgresCreateAtFilledRevision(t *testing.T) {
@@ -14,11 +15,17 @@ func TestPostgresCreateAtFilledRevision(t *testing.T) {
 	if !strings.HasPrefix(endpoint, "postgres://") {
 		t.Skip("KINE_ENDPOINT env var is not a postgres DSN")
 	}
-	client := RunEtcd(t)
+	var dir string
+	client := RunEtcd(t, func(cfg *embed.Config) { dir = cfg.Dir })
 	defer client.Close()
 
+	// RunEtcd gives every test a database of its own, named after its directory.
+	dsn, err := setDatabasePath(endpoint, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := t.Context()
-	db, err := pgx.Connect(ctx, endpoint)
+	db, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
