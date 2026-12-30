@@ -31,6 +31,10 @@ func (l *LimitedServer) update(ctx context.Context, revision int64, key string, 
 		err error
 	)
 
+	if err := l.checkLease(ctx, lease); err != nil {
+		return nil, err
+	}
+
 	if revision == 0 {
 		rev, err = l.backend.Create(ctx, key, value, lease)
 		if err == ErrKeyExists {

@@ -46,6 +46,18 @@ type Backend interface {
 	Compact(ctx context.Context, revision int64) (int64, error)
 }
 
+// RevisionWaiter is implemented by a backend that hands out events strictly
+// in the order of revisions. No event at or below the settled revision can
+// still appear.
+type RevisionWaiter interface {
+	// WaitSettled returns when the settled revision has reached rev.
+	WaitSettled(ctx context.Context, rev int64) error
+	SettledRevision(ctx context.Context) (int64, error)
+	// StoredRevision reads the highest revision from the storage itself: a
+	// row written through another server a moment ago is in it.
+	StoredRevision(ctx context.Context) (int64, error)
+}
+
 type Dialect interface {
 	ListCurrent(ctx context.Context, key, end string, limit int64, includeDeleted, keysOnly bool) (*sql.Rows, error)
 	List(ctx context.Context, key, end string, limit, revision int64, includeDeleted, keysOnly bool) (*sql.Rows, error)
@@ -148,4 +160,27 @@ type ListResult struct {
 
 func unsupported(field string) error {
 	return status.New(codes.Unimplemented, field+" is not implemented by kine").Err()
+}
+
+var (
+	ErrLeaseNotFound    = rpctypes.ErrGRPCLeaseNotFound
+	ErrLeaseTTLTooLarge = rpctypes.ErrGRPCLeaseTTLTooLarge
+)
+
+// FirstLeaseID is the lowest number of a lease kept by a Lessor. A lower
+// number is a legacy lease: the time to live, in seconds, of the
+// one key written with it.
+const FirstLeaseID = 1 << 30
+
+func IsLegacyLease(id int64) bool {
+	return id < FirstLeaseID
+}
+
+type Lessor interface {
+	Grant(ctx context.Context, ttl int64) (id int64, err error)
+	// Renew returns the time to live, 0 for a lease that does not exist.
+	Renew(ctx context.Context, id int64) (ttl int64, err error)
+	// Revoke returns ErrLeaseNotFound for a lease that does not exist.
+	Revoke(ctx context.Context, id int64) error
+	Exists(ctx context.Context, id int64) (bool, error)
 }

@@ -39,7 +39,7 @@ func TestRangeStreamBatches(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	kv := server.New(backend, "memory", 0, "")
+	kv := server.New(backend, nil, "memory", 0, "")
 
 	tests := []struct {
 		name    string

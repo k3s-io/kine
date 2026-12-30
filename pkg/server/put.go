@@ -14,6 +14,9 @@ func (l *LimitedServer) Put(ctx context.Context, r *etcdserverpb.PutRequest) (*e
 	if r.IgnoreLease {
 		return nil, unsupported("ignoreLease")
 	}
+	if err := l.checkLease(ctx, r.Lease); err != nil {
+		return nil, err
+	}
 
 	var kv *KeyValue
 	// redirect apiserver get to the substitute compact revision key

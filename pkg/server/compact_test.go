@@ -49,7 +49,7 @@ func TestCompactTxnLostRace(t *testing.T) {
 		t.Fatal(err)
 	}
 	backend := &racingBackend{Backend: mem}
-	kv := server.New(backend, "memory", 0, "")
+	kv := server.New(backend, nil, "memory", 0, "")
 
 	if resp, err := kv.Txn(ctx, compactTxn(0, "100")); err != nil || !resp.Succeeded {
 		t.Fatalf("first compact txn: succeeded=%v err=%v", resp.GetSucceeded(), err)

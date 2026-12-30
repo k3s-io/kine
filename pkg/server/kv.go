@@ -8,42 +8,45 @@ import (
 	"github.com/sirupsen/logrus"
 	"go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 )
 
 // explicit interface check
 var _ etcdserverpb.KVServer = (*KVServerBridge)(nil)
 
-func (k *KVServerBridge) Range(ctx context.Context, r *etcdserverpb.RangeRequest) (*etcdserverpb.RangeResponse, error) {
-	if r.MaxCreateRevision != 0 {
-		return nil, unsupported("maxCreateRevision")
-	}
+func checkRangeOptions(r *etcdserverpb.RangeRequest) error {
+	if r.SortTarget != etcdserverpb.RangeRequest_CREATE {
+		if r.SortOrder != 0 {
+			return unsupported("sortOrder")
+		}
 
-	if r.SortOrder != 0 {
-		return nil, unsupported("sortOrder")
-	}
-
-	if r.SortTarget != 0 {
-		return nil, unsupported("sortTarget")
+		if r.SortTarget != 0 {
+			return unsupported("sortTarget")
+		}
 	}
 
 	if r.Serializable {
-		return nil, unsupported("serializable")
+		return unsupported("serializable")
 	}
 
 	if r.MinModRevision != 0 {
-		return nil, unsupported("minModRevision")
+		return unsupported("minModRevision")
 	}
 
 	if r.MinCreateRevision != 0 {
-		return nil, unsupported("minCreateRevision")
-	}
-
-	if r.MaxCreateRevision != 0 {
-		return nil, unsupported("maxCreateRevision")
+		return unsupported("minCreateRevision")
 	}
 
 	if r.MaxModRevision != 0 {
-		return nil, unsupported("maxModRevision")
+		return unsupported("maxModRevision")
+	}
+
+	return nil
+}
+
+func (k *KVServerBridge) Range(ctx context.Context, r *etcdserverpb.RangeRequest) (*etcdserverpb.RangeResponse, error) {
+	if err := checkRangeOptions(r); err != nil {
+		return nil, err
 	}
 
 	resp, err := k.limited.Range(ctx, r)
@@ -145,7 +148,19 @@ func (k *KVServerBridge) Put(ctx context.Context, r *etcdserverpb.PutRequest) (*
 }
 
 func (k *KVServerBridge) DeleteRange(ctx context.Context, r *etcdserverpb.DeleteRangeRequest) (*etcdserverpb.DeleteRangeResponse, error) {
-	return nil, unsupported("delete")
+	if len(r.Key) == 0 {
+		return nil, rpctypes.ErrGRPCEmptyKey
+	}
+
+	if len(r.RangeEnd) != 0 {
+		return nil, unsupported("delete")
+	}
+
+	res, err := k.limited.DeleteRange(ctx, r)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		logrus.Errorf("error in delete %s: %v", r.Key, err)
+	}
+	return res, err
 }
 
 func (k *KVServerBridge) Txn(ctx context.Context, r *etcdserverpb.TxnRequest) (*etcdserverpb.TxnResponse, error) {

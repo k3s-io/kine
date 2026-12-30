@@ -10,8 +10,14 @@ import (
 // explicit interface check
 var _ etcdserverpb.MaintenanceServer = (*KVServerBridge)(nil)
 
-func (s *KVServerBridge) Alarm(context.Context, *etcdserverpb.AlarmRequest) (*etcdserverpb.AlarmResponse, error) {
-	return nil, errors.New("alarm is not supported")
+// Alarm answers that no alarm is raised: kine has none.
+func (s *KVServerBridge) Alarm(ctx context.Context, r *etcdserverpb.AlarmRequest) (*etcdserverpb.AlarmResponse, error) {
+	switch r.Action {
+	case etcdserverpb.AlarmRequest_GET, etcdserverpb.AlarmRequest_DEACTIVATE:
+		return &etcdserverpb.AlarmResponse{Header: &etcdserverpb.ResponseHeader{}}, nil
+	default:
+		return nil, errors.New("alarm is not supported")
+	}
 }
 
 func (s *KVServerBridge) Status(ctx context.Context, r *etcdserverpb.StatusRequest) (*etcdserverpb.StatusResponse, error) {

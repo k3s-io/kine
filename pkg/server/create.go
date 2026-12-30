@@ -28,6 +28,9 @@ func (l *LimitedServer) create(ctx context.Context, put *etcdserverpb.PutRequest
 	} else if put.PrevKv {
 		return nil, unsupported("prevKv")
 	}
+	if err := l.checkLease(ctx, put.Lease); err != nil {
+		return nil, err
+	}
 
 	rev, err := l.backend.Create(ctx, string(put.Key), put.Value, put.Lease)
 	if logrus.IsLevelEnabled(logrus.TraceLevel) {
