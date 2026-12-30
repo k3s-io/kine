@@ -30,6 +30,9 @@ Lease/TTL is handled by a simple goroutine that watches all events, and places i
 queue future removal of any keys that have a TTL. The TTL is checked again when the item is
 dequeued, and the current TTL checked to see if removal is still due; if not it is rescheduled.
 
+Leases of `LeaseGrant` are records in the database, kept by `pkg/lease`: one goroutine lists them once a second,
+ends the ones that are not renewed, and deletes their keys; a second one follows the events to know the keys under leases.
+
 
 ### Flow Diagram
 

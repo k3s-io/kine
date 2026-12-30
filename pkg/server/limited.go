@@ -10,7 +10,24 @@ import (
 type LimitedServer struct {
 	notifyInterval time.Duration
 	backend        Backend
+	lessor         Lessor
 	scheme         string
+}
+
+// checkLease refuses a write under a lease that is not there. A legacy
+// lease number is the time to live of the key itself.
+func (l *LimitedServer) checkLease(ctx context.Context, lease int64) error {
+	if IsLegacyLease(lease) {
+		return nil
+	}
+	exists, err := l.lessor.Exists(ctx, lease)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return ErrLeaseNotFound
+	}
+	return nil
 }
 
 func (l *LimitedServer) Range(ctx context.Context, r *etcdserverpb.RangeRequest) (*RangeResponse, error) {

@@ -62,7 +62,7 @@ func TestWatchDoesNotAppendToSharedBatch(t *testing.T) {
 	b.events <- server.EventBatch{CurrentRev: 2, Events: []*server.Event{event(2)}}
 
 	stream := &watchStream{ctx: t.Context(), done: make(chan struct{})}
-	if err := server.New(b, "", time.Hour, "").Watch(stream); err != io.EOF {
+	if err := server.New(b, nil, "", time.Hour, "").Watch(stream); err != io.EOF {
 		t.Fatal(err)
 	}
 

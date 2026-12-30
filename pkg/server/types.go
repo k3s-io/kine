@@ -161,3 +161,26 @@ type ListResult struct {
 func unsupported(field string) error {
 	return status.New(codes.Unimplemented, field+" is not implemented by kine").Err()
 }
+
+var (
+	ErrLeaseNotFound    = rpctypes.ErrGRPCLeaseNotFound
+	ErrLeaseTTLTooLarge = rpctypes.ErrGRPCLeaseTTLTooLarge
+)
+
+// FirstLeaseID is the lowest number of a lease kept by a Lessor. A lower
+// number is a legacy lease: the time to live, in seconds, of the
+// one key written with it.
+const FirstLeaseID = 1 << 30
+
+func IsLegacyLease(id int64) bool {
+	return id < FirstLeaseID
+}
+
+type Lessor interface {
+	Grant(ctx context.Context, ttl int64) (id int64, err error)
+	// Renew returns the time to live, 0 for a lease that does not exist.
+	Renew(ctx context.Context, id int64) (ttl int64, err error)
+	// Revoke returns ErrLeaseNotFound for a lease that does not exist.
+	Revoke(ctx context.Context, id int64) error
+	Exists(ctx context.Context, id int64) (bool, error)
+}

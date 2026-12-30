@@ -10,7 +10,7 @@ Kine is an etcdshim that provides an etcd-compatible API on top of various backe
 ## Features
 - Can be ran standalone so any k8s (not just K3s) can use Kine
 - Implements the subset of the etcd V3 API required by the Kubernetes API server - not intended to be usable as a generic etcd server
-  - [Lease](https://pkg.go.dev/go.etcd.io/etcd/client/v3#Lease): Grant
+  - [Lease](https://pkg.go.dev/go.etcd.io/etcd/client/v3#Lease): Grant, KeepAlive, Revoke
   - [Watcher](https://pkg.go.dev/go.etcd.io/etcd/client/v3#Watcher): Watch, RequestProgress, Close
   - [KV](https://pkg.go.dev/go.etcd.io/etcd/client/v3#KV): Put, Get, GetStream, Delete, Compact, Txn
   - [Cluster](https://pkg.go.dev/go.etcd.io/etcd/client/v3#Cluster): MemberList
