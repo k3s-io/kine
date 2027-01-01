@@ -23,23 +23,43 @@ func (l *LimitedServer) Put(ctx context.Context, r *etcdserverpb.PutRequest) (*e
 	}
 
 	key := string(r.Key)
-	rev, err := l.backend.Create(ctx, key, r.Value, r.Lease)
-	if err == ErrKeyExists {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		rev, err := l.backend.Create(ctx, key, r.Value, r.Lease)
+		if err != ErrKeyExists {
+			if err != nil {
+				return nil, err
+			}
+			return &etcdserverpb.PutResponse{
+				Header: &etcdserverpb.ResponseHeader{Revision: rev},
+			}, nil
+		}
+
 		rev, kv, err = l.backend.Get(ctx, key, rev, false)
 		if err != nil {
 			return nil, err
 		}
 		if kv == nil {
-			return nil, ErrKeyExists
+			continue
 		}
-		rev, _, _, err = l.backend.Update(ctx, key, r.Value, kv.ModRevision, r.Lease)
+
+		var updated bool
+		rev, _, updated, err = l.backend.Update(ctx, key, r.Value, kv.ModRevision, r.Lease)
+		if err != nil {
+			return nil, err
+		}
+		if !updated {
+			continue
+		}
 		if !r.PrevKv {
 			kv = nil
 		}
+		return &etcdserverpb.PutResponse{
+			Header: &etcdserverpb.ResponseHeader{Revision: rev},
+			PrevKv: toKV(kv),
+		}, nil
 	}
-
-	return &etcdserverpb.PutResponse{
-		Header: &etcdserverpb.ResponseHeader{Revision: rev},
-		PrevKv: toKV(kv),
-	}, err
 }
