@@ -27,7 +27,7 @@ jobs:
           go-version: '1.27'
 
       - name: Install UpdateCLI
-        uses: updatecli/updatecli-action@8aa7bec31d6463e47c947f06c6b1df7dba276e07 # v3.11.0
+        uses: updatecli/updatecli-action@46914499113c0dc093e64a1b77dd6b6b6141dedc # v3.14.0
 
       - name: Delete leftover UpdateCLI branches
         run: |
